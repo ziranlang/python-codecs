@@ -1,4 +1,4 @@
-#include "py_common.h"
+#include "../python/py_common.h"
 #include <zx.h>
 
 /* Collapse punctuation between words. Dots are part of package names. */
