@@ -1,5 +1,5 @@
 #include "../python/py_common.h"
-#include "../bytes/utf8.h"
+#include "../bytes/encoding.h"
 #include <zx.h>
 
 enum { UTF8, ASCII, LATIN1 };
@@ -109,21 +109,12 @@ static Value decode_pair(Value codec, Value args) {
     }
     return zx_get(result, 1);
   }
-  Text out = {zx_array(), zx(""), 0};
-  for (int i = 0; i < zx_length(data); i++) {
-    unsigned byte = (unsigned)byte_at(data, i);
-    if (kind == ASCII && byte > 127) {
-      if (!errors) {
-        py_throw("UnicodeDecodeError", "byte outside ASCII range");
-      }
-      if (errors == 2) {
-        continue;
-      }
-      byte = 0xfffd;
-    }
-    append(&out, byte);
+  double invalid;
+  Value result = zx_bytes_decode_single(data, kind == ASCII, errors, &invalid);
+  if (invalid >= 0) {
+    py_throw("UnicodeDecodeError", "byte outside ASCII range");
   }
-  return py_tuple_from_array(zx_list(joined(&out), zx_length(data)));
+  return py_tuple_from_array(zx_list(result, zx_length(data)));
 }
 
 static Value convert(Value decoding, Value args) {
