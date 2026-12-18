@@ -130,21 +130,13 @@ static Value convert(Value decoding, Value args) {
 }
 
 static void zx_module_init(void) {
-  zxv_export("encode", zxv_bind(convert, zx_bool(0)),
-             "(obj: string, encoding?: string, errors?: string) => Uint8Array");
-  zxv_export("decode", zxv_bind(convert, zx_bool(1)),
-             "(obj: Uint8Array, encoding?: string, errors?: string) => string");
-  zxv_export("utf_8_encode", zxv_bind(encode_pair, zx(UTF8)),
-             "(value: string, errors?: string) => [Uint8Array, number]");
+  zxv_export("encode", zxv_bind(convert, zx_bool(0)));
+  zxv_export("decode", zxv_bind(convert, zx_bool(1)));
+  zxv_export("utf_8_encode", zxv_bind(encode_pair, zx(UTF8)));
   zxv_export(
-      "utf_8_decode", zxv_bind(decode_pair, zx(UTF8)),
-      "(value: Uint8Array, errors?: string, final?: boolean) => [string, number]");
-  zxv_export("ascii_encode", zxv_bind(encode_pair, zx(ASCII)),
-             "(value: string, errors?: string) => [Uint8Array, number]");
-  zxv_export("ascii_decode", zxv_bind(decode_pair, zx(ASCII)),
-             "(value: Uint8Array, errors?: string) => [string, number]");
-  zxv_export("latin_1_encode", zxv_bind(encode_pair, zx(LATIN1)),
-             "(value: string, errors?: string) => [Uint8Array, number]");
-  zxv_export("latin_1_decode", zxv_bind(decode_pair, zx(LATIN1)),
-             "(value: Uint8Array, errors?: string) => [string, number]");
+      "utf_8_decode", zxv_bind(decode_pair, zx(UTF8)));
+  zxv_export("ascii_encode", zxv_bind(encode_pair, zx(ASCII)));
+  zxv_export("ascii_decode", zxv_bind(decode_pair, zx(ASCII)));
+  zxv_export("latin_1_encode", zxv_bind(encode_pair, zx(LATIN1)));
+  zxv_export("latin_1_decode", zxv_bind(decode_pair, zx(LATIN1)));
 }

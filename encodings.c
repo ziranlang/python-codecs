@@ -31,6 +31,5 @@ static Value normalize(Value unused, Value args) {
 }
 
 static void zx_module_init(void) {
-  zxv_export("normalize_encoding", zxv_bind(normalize, zx_null()),
-             "(encoding: string | Uint8Array) => string");
+  zxv_export("normalize_encoding", zxv_bind(normalize, zx_null()));
 }
