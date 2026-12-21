@@ -1,4 +1,6 @@
 #include "../python/py_common.h"
+#include "../python/py_case.h"
+#include "../python/py_text.h"
 #include "../bytes/encoding.h"
 #include <zx.h>
 
@@ -12,7 +14,7 @@ static int encoding(Value name) {
     py_throw("TypeError", "encoding must be a string");
   }
   Value normalized = zxv_call1(zxv_import("./encodings.c", "normalize_encoding"), name);
-  Value key = zx_method(normalized, "toLowerCase");
+  Value key = py_lower(normalized);
   if (zx_equal(key, "utf_8") || zx_equal(key, "utf8") || zx_equal(key, "utf") ||
       zx_equal(key, "u8")) {
     return UTF8;
@@ -67,15 +69,13 @@ static Value encode_pair(Value codec, Value args) {
       cp = '?';
     }
     if (kind != UTF8) {
-      zx_method(output, "push", cp);
+      zxv_append(output, zx(cp));
     } else if (errors) {
-      zx_method(output, "push",
-                bad ? zx("?") : zx_method(input, "slice", start, i + 1));
+      zxv_append(output, bad ? zx("?") : zxv_units(input, start, i + 1 - start));
     }
   }
-  Value bytes = kind == UTF8
-                    ? utf8_bytes(errors ? zx_method(output, "join", "") : input)
-                    : zxv_new_bytes(output);
+  Value bytes = kind == UTF8 ? utf8_bytes(errors ? py_join(zx(""), output) : input)
+                             : zxv_new_bytes(output);
   return py_tuple_from_array(zx_list(bytes, count));
 }
 
@@ -133,8 +133,7 @@ static void zx_module_init(void) {
   zxv_export("encode", zxv_bind(convert, zx_bool(0)));
   zxv_export("decode", zxv_bind(convert, zx_bool(1)));
   zxv_export("utf_8_encode", zxv_bind(encode_pair, zx(UTF8)));
-  zxv_export(
-      "utf_8_decode", zxv_bind(decode_pair, zx(UTF8)));
+  zxv_export("utf_8_decode", zxv_bind(decode_pair, zx(UTF8)));
   zxv_export("ascii_encode", zxv_bind(encode_pair, zx(ASCII)));
   zxv_export("ascii_decode", zxv_bind(decode_pair, zx(ASCII)));
   zxv_export("latin_1_encode", zxv_bind(encode_pair, zx(LATIN1)));

@@ -1,4 +1,5 @@
 #include "../python/py_common.h"
+#include "../python/py_text.h"
 #include <zx.h>
 
 /* Collapse punctuation between words. Dots are part of package names. */
@@ -19,15 +20,15 @@ static Value normalize(Value unused, Value args) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
         c == '.') {
       if (separator && zx_length(result)) {
-        zx_method(result, "push", "_");
+        zxv_append(result, zx("_"));
       }
-      zx_method(result, "push", zxv_char(c));
+      zxv_append(result, zxv_char(c));
       separator = 0;
     } else {
       separator = 1;
     }
   }
-  return zx_method(result, "join", "");
+  return py_join(zx(""), result);
 }
 
 static void zx_module_init(void) {
