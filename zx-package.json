@@ -4,9 +4,9 @@
   "license": "BSD-3-Clause",
   "description": "Python interfaces for codecs, encodings.",
   "dependencies": {
-    "ziran/bytes": "0259f8a1ff0814eb959433fa3fa3d6dc00a8b651",
-    "ziran/python": "f63cbe4b83f155d97ece413002193a992a012271",
-    "ziran/text": "36598bf949aca3b064d7bd66d022afbe58ac1916"
+    "ziran/bytes": "ee24e096920c5b0f7a63d708ce0bbcba07dd686f",
+    "ziran/python": "c21390178bf136909f7b1f6eb53fc8cbfa816583",
+    "ziran/text": "68e2c6cec6de2525b09b7f820dddedd9a4f4950d"
   },
   "entries": {
     "codecs": {
