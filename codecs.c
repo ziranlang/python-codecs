@@ -45,6 +45,28 @@ static int policy(Value errors) {
   return -1;
 }
 
+/* The repr of the character a codec refused, as a UnicodeEncodeError shows it. */
+static Value char_repr(Value input, double start, double count) {
+  double at = start;
+  unsigned cp = code_point(input, &at, start + count);
+  Value body;
+  char buffer[16];
+  int printable = cp >= 0x20 && cp < 0x7f;
+  if (printable) {
+    body = zxv_units(input, start, count);
+  } else if (cp < 0x100) {
+    snprintf(buffer, sizeof buffer, "\\x%02x", cp);
+    body = zx(buffer);
+  } else if (cp < 0x10000) {
+    snprintf(buffer, sizeof buffer, "\\u%04x", cp);
+    body = zx(buffer);
+  } else {
+    snprintf(buffer, sizeof buffer, "\\U%08x", cp);
+    body = zx(buffer);
+  }
+  return zx_join("'", body, "'");
+}
+
 static Value encode_pair(Value codec, Value args) {
   Value input = zx_get(args, 0);
   if (!zxv_is_string(input)) {
@@ -61,7 +83,18 @@ static Value encode_pair(Value codec, Value args) {
               (cp == 0xfffd && zx_char_code(input, start) != 0xfffd);
     if (bad) {
       if (!errors) {
-        py_throw("UnicodeEncodeError", "character cannot be encoded");
+        py_throw_val(
+            "UnicodeEncodeError",
+            kind == UTF8
+                ? zx_join("'utf-8' codec can't encode character ",
+                          char_repr(input, start, i + 1 - start), " in position ",
+                          zxv_to_string(zx((double)count - 1)), ": surrogates not allowed")
+                : zx_join("'", kind == ASCII ? "ascii" : "latin-1",
+                          "' codec can't encode character ",
+                          char_repr(input, start, i + 1 - start), " in position ",
+                          zxv_to_string(zx((double)count - 1)),
+                          kind == ASCII ? ": ordinal not in range(128)"
+                                        : ": ordinal not in range(256)"));
       }
       if (errors == 2) {
         continue;
@@ -83,7 +116,8 @@ static Value utf8_result(Value request, Value ignored) {
   (void)ignored;
   Value data = zx_get(request, 0), pending = zx_undefined();
   Value result = read_utf8(data, 0, zx_length(data), &pending,
-                           !zx_truth(zx_get(request, 1)), zx_truth(zx_get(request, 2)));
+                           !zx_truth(zx_get(request, 1)),
+                           (int)zx_number(zx_get(request, 2)));
   double used = zx_length(data) - (py_absent(pending) ? 0 : zx_length(pending));
   return py_tuple_from_array(zx_list(result, used));
 }
@@ -95,10 +129,7 @@ static Value decode_pair(Value codec, Value args) {
   }
   int kind = (int)zx_number(codec), errors = policy(zx_get(args, 1));
   if (kind == UTF8) {
-    if (errors == 2) {
-      py_throw("LookupError", "UTF-8 ignore is unsupported");
-    }
-    Value request = zx_list(data, zx_get(args, 2), !errors);
+    Value request = zx_list(data, zx_get(args, 2), zx(errors == 2 ? 2 : !errors));
     Value result = zxv_protect(zxv_bind(utf8_result, request));
     if (!zx_truth(zx_get(result, 0))) {
       Value error = zx_get(result, 1);
