@@ -72,7 +72,8 @@ static Value encode_pair(Value codec, Value args) {
   if (!zxv_is_string(input)) {
     py_throw("TypeError", "expected a string");
   }
-  int kind = (int)zx_number(codec), errors = policy(zx_get(args, 1));
+  int xml = zx_equal(zx_get(args, 1), "xmlcharrefreplace");
+  int kind = (int)zx_number(codec), errors = xml ? 1 : policy(zx_get(args, 1));
   Value output = zx_array();
   int count = 0;
   for (double i = 0; i < zx_length(input); i++) {
@@ -82,13 +83,26 @@ static Value encode_pair(Value codec, Value args) {
     int bad = (kind == ASCII && cp > 127) || (kind == LATIN1 && cp > 255) ||
               (cp == 0xfffd && zx_char_code(input, start) != 0xfffd);
     if (bad) {
+      if (xml) {
+        unsigned scalar = cp == 0xfffd ? (unsigned)zx_char_code(input, start) : cp;
+        Value reference = zx_join("&#", py_digits(scalar), ";");
+        if (kind == UTF8) {
+          zxv_append(output, reference);
+        } else {
+          for (int j = 0; j < zx_length(reference); j++) {
+            zxv_append(output, zx(zx_char_code(reference, j)));
+          }
+        }
+        continue;
+      }
       if (!errors) {
         py_throw_val(
             "UnicodeEncodeError",
             kind == UTF8
                 ? zx_join("'utf-8' codec can't encode character ",
                           char_repr(input, start, i + 1 - start), " in position ",
-                          zxv_to_string(zx((double)count - 1)), ": surrogates not allowed")
+                          zxv_to_string(zx((double)count - 1)),
+                          ": surrogates not allowed")
                 : zx_join("'", kind == ASCII ? "ascii" : "latin-1",
                           "' codec can't encode character ",
                           char_repr(input, start, i + 1 - start), " in position ",
@@ -115,9 +129,9 @@ static Value encode_pair(Value codec, Value args) {
 static Value utf8_result(Value request, Value ignored) {
   (void)ignored;
   Value data = zx_get(request, 0), pending = zx_undefined();
-  Value result = read_utf8(data, 0, zx_length(data), &pending,
-                           !zx_truth(zx_get(request, 1)),
-                           (int)zx_number(zx_get(request, 2)));
+  Value result =
+      read_utf8(data, 0, zx_length(data), &pending, !zx_truth(zx_get(request, 1)),
+                (int)zx_number(zx_get(request, 2)));
   double used = zx_length(data) - (py_absent(pending) ? 0 : zx_length(pending));
   return py_tuple_from_array(zx_list(result, used));
 }
