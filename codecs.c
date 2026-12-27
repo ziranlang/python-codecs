@@ -4,6 +4,45 @@
 #include "../bytes/encoding.h"
 #include <zx.h>
 
+extern Value BOM_UTF8;
+extern Value BOM_UTF16_BE;
+extern Value BOM_UTF16_LE;
+extern Value BOM_UTF16;
+extern Value BOM_UTF32_BE;
+extern Value BOM_UTF32_LE;
+extern Value BOM_UTF32;
+extern Value BOM;
+extern Value BOM_BE;
+extern Value BOM_LE;
+extern Value BOM32_BE;
+extern Value BOM32_LE;
+extern Value BOM64_BE;
+extern Value BOM64_LE;
+extern Value getencoder(const char *encoding);
+extern Value getdecoder(const char *encoding);
+/* ZX source annotations apply to the entire parameter line. */
+// clang-format off
+extern Value encode(Value obj,
+    ZX_OPTIONAL const char *encoding,
+    ZX_OPTIONAL const char *errors);
+extern Value decode(Value obj,
+    ZX_OPTIONAL const char *encoding,
+    ZX_OPTIONAL const char *errors);
+extern Value utf_8_encode(const char *input,
+    ZX_OPTIONAL const char *errors);
+extern Value utf_8_decode(Value input,
+    ZX_OPTIONAL const char *errors,
+    ZX_OPTIONAL _Bool final);
+extern Value ascii_encode(const char *input,
+    ZX_OPTIONAL const char *errors);
+extern Value ascii_decode(Value input,
+    ZX_OPTIONAL const char *errors);
+extern Value latin_1_encode(const char *input,
+    ZX_OPTIONAL const char *errors);
+extern Value latin_1_decode(Value input,
+    ZX_OPTIONAL const char *errors);
+// clang-format on
+
 enum { UTF8, ASCII, LATIN1 };
 
 static int encoding(Value name) {
@@ -174,13 +213,87 @@ static Value convert(Value decoding, Value args) {
   return zx_get(pair, 0);
 }
 
+/* The UTF-8 registry decoder consumes a complete input. The low-level
+ * utf_8_decode also supports an incomplete final multibyte sequence. */
+static Value complete_utf8(Value codec, Value args) {
+  const char *const names[] = {"input", "errors"};
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  py_validate_keywords(kw, n, names, 2);
+  if (n > 2) {
+    py_throw_val("TypeError",
+                 zx_join("decode() takes from 1 to 2 positional arguments but ",
+                         py_digits(n), " were given"));
+  }
+  Value input = py_arg(args, n, 0, kw, "input", zx_undefined());
+  if (zx_equal(input, zx_undefined())) {
+    py_throw("TypeError", "decode() missing 1 required positional argument: 'input'");
+  }
+  Value errors = py_arg(args, n, 1, kw, "errors", zx("strict"));
+  return decode_pair(codec, zx_list(input, errors, zx_bool(1)));
+}
+
+static Value lookup_function(Value table, Value args) {
+  const char *const names[] = {"encoding"};
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  py_validate_keywords(kw, n, names, 1);
+  Value key = py_arg(args, n, 0, kw, "encoding", zx_undefined());
+  if (zx_equal(key, zx_undefined())) {
+    py_throw_val("TypeError",
+                 zx_join(zx_get(table, 3),
+                         "() missing 1 required positional argument: 'encoding'"));
+  }
+  if (n > 1) {
+    py_throw_val("TypeError",
+                 zx_join(zx_get(table, 3), "() takes 1 positional argument but ",
+                         py_digits(n), " were given"));
+  }
+  if (!zxv_is_string(key)) {
+    py_throw_val("TypeError",
+                 zx_join("lookup() argument must be str, not ", py_type_name(key)));
+  }
+  return zx_get(table, encoding(key));
+}
+
 static void zx_module_init(void) {
+  zxv_declared_public();
+  /* ZX uses little-endian byte order. The legacy names share the same bytes. */
+  Value be16 = zxv_new_bytes(zx_list(0xfe, 0xff));
+  Value le16 = zxv_new_bytes(zx_list(0xff, 0xfe));
+  Value be32 = zxv_new_bytes(zx_list(0, 0, 0xfe, 0xff));
+  Value le32 = zxv_new_bytes(zx_list(0xff, 0xfe, 0, 0));
+  zxv_export("BOM_UTF8", zxv_new_bytes(zx_list(0xef, 0xbb, 0xbf)));
+  zxv_export("BOM_UTF16_BE", be16);
+  zxv_export("BOM_UTF16_LE", le16);
+  zxv_export("BOM_UTF16", le16);
+  zxv_export("BOM_UTF32_BE", be32);
+  zxv_export("BOM_UTF32_LE", le32);
+  zxv_export("BOM_UTF32", le32);
+  zxv_export("BOM", le16);
+  zxv_export("BOM_BE", be16);
+  zxv_export("BOM_LE", le16);
+  zxv_export("BOM32_BE", be16);
+  zxv_export("BOM32_LE", le16);
+  zxv_export("BOM64_BE", be32);
+  zxv_export("BOM64_LE", le32);
+
+  Value utf8 = zxv_bind(encode_pair, zx(UTF8));
+  Value ascii = zxv_bind(encode_pair, zx(ASCII));
+  Value latin1 = zxv_bind(encode_pair, zx(LATIN1));
+  Value read_ascii = zxv_bind(decode_pair, zx(ASCII));
+  Value read_latin1 = zxv_bind(decode_pair, zx(LATIN1));
   zxv_export("encode", zxv_bind(convert, zx_bool(0)));
   zxv_export("decode", zxv_bind(convert, zx_bool(1)));
-  zxv_export("utf_8_encode", zxv_bind(encode_pair, zx(UTF8)));
+  zxv_export("utf_8_encode", utf8);
   zxv_export("utf_8_decode", zxv_bind(decode_pair, zx(UTF8)));
-  zxv_export("ascii_encode", zxv_bind(encode_pair, zx(ASCII)));
-  zxv_export("ascii_decode", zxv_bind(decode_pair, zx(ASCII)));
-  zxv_export("latin_1_encode", zxv_bind(encode_pair, zx(LATIN1)));
-  zxv_export("latin_1_decode", zxv_bind(decode_pair, zx(LATIN1)));
+  zxv_export("ascii_encode", ascii);
+  zxv_export("ascii_decode", read_ascii);
+  zxv_export("latin_1_encode", latin1);
+  zxv_export("latin_1_decode", read_latin1);
+  zxv_export("getencoder",
+             zxv_bind(lookup_function, zx_list(utf8, ascii, latin1, "getencoder")));
+  zxv_export("getdecoder",
+             zxv_bind(lookup_function, zx_list(zxv_bind(complete_utf8, zx(UTF8)),
+                                               read_ascii, read_latin1, "getdecoder")));
 }
