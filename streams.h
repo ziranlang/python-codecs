@@ -30,7 +30,7 @@ static Value stream_reset(Value self, Value args) {
   int mode = zx_number(zx_get(self, "$mode"));
   if (mode == READER) {
     zx_set(self, "bytebuffer", zxv_new_bytes(zx(0)));
-    zx_set(self, "charbuffer", "");
+    zx_set(self, "charbuffer", zx_get(self, "_empty_charbuffer"));
     zx_set(self, "linebuffer", zx_null());
   } else if (mode >= DUPLEX) {
     zx_method(zx_get(self, "reader"), "reset");
@@ -137,6 +137,47 @@ static Value stream_writelines(Value self, Value args) {
   return zx_null();
 }
 
+/* Binary transforms use bytes for the decoded side as well. Unlike text,
+ * their line boundaries are limited to CR, LF and CRLF. */
+static Value buffer_lines(Value data, int keep) {
+  if (!py_is_bytes(data)) {
+    return py_split_lines(data, keep, 0);
+  }
+  Value out = zx_array();
+  int start = 0, n = zx_length(data);
+  for (int i = 0; i < n; i++) {
+    int ch = byte_at(data, i);
+    if (ch == 10 || ch == 13) {
+      int end = i;
+      if (ch == 13 && i + 1 < n && byte_at(data, i + 1) == 10) {
+        i++;
+      }
+      zxv_append(out, stream_bytes(data, start, (keep ? i + 1 : end) - start));
+      start = i + 1;
+    }
+  }
+  if (start < n) {
+    zxv_append(out, stream_bytes(data, start, n - start));
+  }
+  return out;
+}
+
+static Value buffer_concat(Value a, Value b) {
+  if (py_is_bytes(a)) {
+    return join_buffers(zx_list(a, b));
+  }
+  if (!zxv_is_string(b)) {
+    py_throw_val("TypeError", zx_join("can only concatenate str (not \"",
+                                      py_type_name(b), "\") to str"));
+  }
+  return zx_join(a, b);
+}
+
+static Value buffer_tail(Value data, size_t at) {
+  return py_is_bytes(data) ? stream_bytes(data, at, zx_length(data) - at)
+                           : zxv_units_after(data, at);
+}
+
 static Value decode_chunk(Value ctx, Value args) {
   (void)args;
   Value self = zx_get(ctx, 0);
@@ -154,7 +195,7 @@ static Value decode_line(Value self, Value data) {
     if (end > 0 && end <= zx_length(data)) {
       Value prefix = stream_bytes(data, 0, end);
       Value pair = zx_method(self, "decode", prefix, zx_get(self, "errors"));
-      if (zx_length(py_split_lines(zx_get(pair, 0), 1, 0)) > 1) {
+      if (zx_length(buffer_lines(zx_get(pair, 0), 1)) > 1) {
         return pair;
       }
     }
@@ -167,8 +208,10 @@ static Value decode_line(Value self, Value data) {
 static Value read_chars(Value self, int size, int count, int firstline) {
   Value stream = zx_get(self, "stream"), text = zx_get(self, "charbuffer");
   Value lines = zx_get(self, "linebuffer");
+  Value empty = zx_get(self, "_empty_charbuffer");
+  int binary = py_is_bytes(empty);
   if (!py_absent(lines)) {
-    text = py_join(zx(""), lines);
+    text = binary ? join_buffers(lines) : py_join(empty, lines);
     zx_set(self, "linebuffer", zx_null());
     zx_set(self, "charbuffer", text);
   }
@@ -177,7 +220,11 @@ static Value read_chars(Value self, int size, int count, int firstline) {
   for (;;) {
     if (count >= 0) {
       while (at < zx_length(text) && have < count) {
-        py_string_point(text, &at);
+        if (binary) {
+          at++;
+        } else {
+          py_string_point(text, &at);
+        }
         have++;
       }
       if (have == count) {
@@ -198,16 +245,17 @@ static Value read_chars(Value self, int size, int count, int firstline) {
       py_throw("ValueError", "invalid decoded byte count");
     }
     zx_set(self, "bytebuffer", stream_bytes(data, used, zx_length(data) - used));
-    text = zx_join(text, zx_get(pair, 0));
+    text = buffer_concat(text, zx_get(pair, 0));
     if (!zx_length(chunk)) {
       break;
     }
   }
   if (count < 0 || have < count) {
-    at = zx_length(text);
+    zx_set(self, "charbuffer", empty);
+    return text;
   }
-  zx_set(self, "charbuffer", zxv_units_after(text, at));
-  return zxv_units(text, 0, at);
+  zx_set(self, "charbuffer", buffer_tail(text, at));
+  return binary ? stream_bytes(text, 0, at) : zxv_units(text, 0, at);
 }
 
 static Value read_line(Value self, Value size, int keep) {
@@ -220,29 +268,31 @@ static Value read_line(Value self, Value size, int keep) {
     } else {
       zx_set(self, "linebuffer", zxv_range(buffered, 1, zx_length(buffered) - 1));
     }
-    return keep ? first : zx_get(py_split_lines(first, 0, 0), 0);
+    return keep ? first : zx_get(buffer_lines(first, 0), 0);
   }
   int width = zx_truth(size) ? (int)zx_number(size) : 72;
-  Value text = zx("");
+  Value text = zx_get(self, "_empty_charbuffer");
   for (;;) {
     Value part = read_chars(self, width, width, 1);
-    text = zx_join(text, part);
-    if (zx_length(part) && zx_char_code(part, zx_length(part) - 1) == '\r') {
-      text = zx_join(text, read_chars(self, 1, 1, 0));
+    text = buffer_concat(text, part);
+    int last = zx_length(part) - 1;
+    if (last >= 0 &&
+        (py_is_bytes(part) ? byte_at(part, last) : zx_char_code(part, last)) == '\r') {
+      text = buffer_concat(text, read_chars(self, 1, 1, 0));
     }
-    Value lines = py_split_lines(text, 1, 0);
+    Value lines = buffer_lines(text, 1);
     if (zx_length(lines)) {
-      Value first = zx_get(lines, 0), body = zx_get(py_split_lines(first, 0, 0), 0);
+      Value first = zx_get(lines, 0), body = zx_get(buffer_lines(first, 0), 0);
       if (zx_length(first) != zx_length(body)) {
         Value rest = zx_get(self, "charbuffer");
         if (zx_length(lines) > 2) {
           int last = zx_length(lines) - 1;
-          zx_set(lines, last, zx_join(zx_get(lines, last), rest));
+          zx_set(lines, last, buffer_concat(zx_get(lines, last), rest));
           zx_set(self, "linebuffer", zxv_range(lines, 1, last));
           zx_set(self, "charbuffer", zx_null());
         } else {
           zx_set(self, "charbuffer",
-                 zx_join(zxv_units_after(text, zx_length(first)), rest));
+                 buffer_concat(buffer_tail(text, zx_length(first)), rest));
         }
         return keep ? first : body;
       }
@@ -295,7 +345,7 @@ static Value stream_read(Value ctx, Value args) {
   }
   if (all || single) {
     int keep = zx_truth(py_arg(args, n, 1, kw, "keepends", zx_bool(1)));
-    return all ? py_split_lines(read_chars(self, -1, -1, 0), keep, 0)
+    return all ? buffer_lines(read_chars(self, -1, -1, 0), keep)
                : read_line(self, size, keep);
   }
   int count = zx_number(py_arg(args, n, 1, kw, "chars", zx(-1)));
@@ -355,6 +405,11 @@ static Value stream_new(Value ctx, Value args) {
   zx_set(self, "stream", stream);
   zx_set(self, "errors", errors);
   if (mode == READER) {
+    zxv_set_prototype(self, type);
+    /* A reset reuses the empty value selected when the reader was created. */
+    Value factory = zx_get(type, "charbuffertype");
+    Value empty = zx_equal(factory, zx_undefined()) ? zx("") : zx_call(factory);
+    zx_set(self, "_empty_charbuffer", empty);
     stream_reset(self, zx_array());
   }
   if (mode == RECODER) {
@@ -405,6 +460,9 @@ static Value stream_type(int mode, int kind, Value base) {
                           : "codecs");
   if (!py_absent(base)) {
     zx_set(type, "__base__", base);
+    if (mode == READER && kind >= 0) {
+      zxv_set_prototype(type, base);
+    }
   }
   if (mode <= WRITER) {
     Value abstract = zxv_bind(codec_abstract, zx_null());
