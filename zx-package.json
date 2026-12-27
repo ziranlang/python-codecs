@@ -21,6 +21,7 @@
   },
   "hosts": {
     "include": [
+      "alias_data.h",
       "handlers.h",
       "names.h",
       "registry.h",

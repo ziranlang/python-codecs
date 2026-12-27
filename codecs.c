@@ -477,7 +477,10 @@ static void zx_module_init(void) {
   Value registry = zx_props("search", zx_array(), "cache", zx_object(), "type", type,
                             "tables", tables);
   zxv_export("CodecInfo", type);
-  zxv_export("lookup", zxv_bind(lookup_codec, registry));
+  Value find = zxv_bind(lookup_codec, registry);
+  zxv_define_property(find, zx("$aliases"),
+                      zx_props("get", zxv_bind(alias_map, registry)));
+  zxv_export("lookup", find);
   zxv_export("register", zxv_bind(register_search, registry));
   zxv_export("encode", zxv_bind(convert, zx_list(registry, zx_bool(0))));
   zxv_export("decode", zxv_bind(convert, zx_list(registry, zx_bool(1))));

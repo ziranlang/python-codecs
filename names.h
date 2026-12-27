@@ -27,19 +27,20 @@ static Value normalize_name(Value input) {
   return py_join(zx(""), result);
 }
 
-static int encoding_kind(Value key) {
-  static const char *const aliases[][16] = {
-      {"utf_8", "utf8", "utf", "u8", "utf8_ucs2", "utf8_ucs4", "cp65001"},
-      {"ascii", "us_ascii", "646", "ansi_x3.4_1968", "ansi_x3_4_1968", "ansi_x3.4_1986",
-       "cp367", "csascii", "ibm367", "iso646_us", "iso_646.irv_1991", "iso_ir_6", "us"},
-      {"latin_1", "latin1", "iso8859_1", "iso_8859_1", "l1", "8859", "cp819",
-       "csisolatin1", "ibm819", "iso8859", "iso_8859_1_1987", "iso_ir_100", "latin"}};
-  for (int kind = UTF8; kind <= LATIN1; kind++) {
-    for (int i = 0; aliases[kind][i]; i++) {
-      if (zx_equal(key, aliases[kind][i])) {
-        return kind;
-      }
-    }
+static int canonical_encoding(Value name) {
+  return zx_equal(name, "utf_8")     ? UTF8
+         : zx_equal(name, "ascii")   ? ASCII
+         : zx_equal(name, "latin_1") ? LATIN1
+                                     : -1;
+}
+
+/* The alias dictionary holds names even for codecs not linked into this
+ * image. Its entries are data, not implementations of those codecs. */
+static int encoding_kind(Value key, Value aliases) {
+  Value target = zx_method(aliases, "get", key);
+  if (!zx_truth(target)) {
+    target = zx_method(aliases, "get", zxv_replace_all(key, zx("."), zx("_")));
   }
-  return -1;
+  int kind = canonical_encoding(target);
+  return kind >= 0 ? kind : canonical_encoding(key);
 }

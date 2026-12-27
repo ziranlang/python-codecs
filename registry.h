@@ -100,6 +100,26 @@ static Value register_search(Value registry, Value args) {
   return zx_null();
 }
 
+#include "alias_data.h"
+
+static Value alias_map(Value registry, Value args) {
+  (void)args;
+  Value aliases = zx_get(registry, "aliases");
+  if (py_absent(aliases)) {
+    aliases = zxv_new_map(zx_array());
+    for (unsigned i = 0; i < sizeof codec_alias_groups / sizeof codec_alias_groups[0];
+         i++) {
+      Value name = zx(codec_alias_groups[i][0]);
+      Value keys = zx_method(zx(codec_alias_groups[i][1]), "split", " ");
+      for (int j = 0; j < zx_length(keys); j++) {
+        zx_method(aliases, "set", zx_get(keys, j), name);
+      }
+    }
+    zx_set(registry, "aliases", aliases);
+  }
+  return aliases;
+}
+
 static Value find_codec(Value registry, Value name) {
   if (!zxv_is_string(name)) {
     py_throw_val("TypeError",
@@ -116,7 +136,10 @@ static Value find_codec(Value registry, Value name) {
   if (!py_absent(info)) {
     return info;
   }
-  int kind = encoding_kind(key);
+  int kind = canonical_encoding(key);
+  if (kind < 0 || !py_absent(zx_get(registry, "aliases"))) {
+    kind = encoding_kind(key, alias_map(registry, zx_null()));
+  }
   if (kind >= 0) {
     const char *canonical[] = {"utf-8", "ascii", "iso8859-1"};
     Value fields = zx_array();

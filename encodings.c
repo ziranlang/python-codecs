@@ -8,6 +8,7 @@ extern Value normalize_encoding(Value encoding);
 extern Value search_function(Value encoding);
 extern Value CodecRegistryError;
 extern Value utf_8;
+extern Value aliases;
 
 static Value encoding_argument(Value args) {
   Value kw;
@@ -61,16 +62,9 @@ static Value utf8_module(void) {
 /* Unlike codecs.lookup, direct package search does not lowercase the
  * spelling or consult user callbacks. Its cache keeps the original input
  * as the key, including distinctions between str and bytes. */
-static Value search(Value cache, Value args) {
+static Value search(Value context, Value args) {
+  Value cache = zx_get(context, 0), aliases = zx_get(context, 1);
   Value name = encoding_argument(args), key = normalize_name(name);
-  if (encoding_kind(key) < 0) {
-    Value alias = zxv_replace_all(key, zx("."), zx("_"));
-    if (encoding_kind(alias) < 0 || zx_equal(alias, "utf_8") ||
-        zx_equal(alias, "latin_1")) {
-      return zx_null();
-    }
-    key = alias;
-  }
   Value slot;
   if (py_is_bytes(name)) {
     Value decoded = zx_call(zxv_import("./codecs.c", "ascii_decode"), name);
@@ -79,11 +73,19 @@ static Value search(Value cache, Value args) {
     slot = zx_join("s:", name);
   }
   Value found = zx_get(cache, slot);
-  if (!py_absent(found)) {
+  if (!zx_equal(found, zx_undefined())) {
     return found;
   }
-  Value codec = zx_call(zxv_import("./codecs.c", "lookup"), key);
-  if (!zx_equal(key, name)) {
+  int kind = encoding_kind(key, aliases);
+  if (kind < 0) {
+    zx_set(cache, slot, zx_null());
+    return zx_null();
+  }
+  const char *modules[] = {"utf_8", "ascii", "latin_1"};
+  int normalized = zx_equal(key, name);
+  Value codec =
+      zx_call(zxv_import("./codecs.c", "lookup"), normalized ? key : zx(modules[kind]));
+  if (!normalized) {
     codec = new_entry(codec);
   }
   zx_set(cache, slot, codec);
@@ -128,5 +130,8 @@ static void zx_module_init(void) {
   zxv_export("CodecRegistryError", type);
   zxv_export("utf_8", utf8_module());
   zxv_export("normalize_encoding", zxv_bind(normalize, zx_null()));
-  zxv_export("search_function", zxv_bind(search, zx_object()));
+  Value dictionary = zx_get(zxv_import("./codecs.c", "lookup"), "$aliases");
+  zxv_export("aliases",
+             zx_props("__name__", "encodings.aliases", "aliases", dictionary));
+  zxv_export("search_function", zxv_bind(search, zx_list(zx_object(), dictionary)));
 }
