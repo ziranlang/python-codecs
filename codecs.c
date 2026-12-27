@@ -78,7 +78,7 @@ extern Value latin_1_decode(Value input,
     ZX_OPTIONAL const char *errors);
 // clang-format on
 
-enum { UTF8, ASCII, LATIN1 };
+#include "names.h"
 
 #include "registry.h"
 #include "handlers.h"

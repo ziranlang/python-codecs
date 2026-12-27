@@ -1,22 +1,5 @@
 /* The Python codec registry belongs to the imported module. Cache successful
  * searches by normalized spelling, not by the codec's canonical name. */
-static int encoding_kind(Value key) {
-  static const char *const aliases[][16] = {
-      {"utf_8", "utf8", "utf", "u8", "utf8_ucs2", "utf8_ucs4", "cp65001"},
-      {"ascii", "us_ascii", "646", "ansi_x3.4_1968", "ansi_x3_4_1968", "ansi_x3.4_1986",
-       "cp367", "csascii", "ibm367", "iso646_us", "iso_646.irv_1991", "iso_ir_6", "us"},
-      {"latin_1", "latin1", "iso8859_1", "iso_8859_1", "l1", "8859", "cp819",
-       "csisolatin1", "ibm819", "iso8859", "iso_8859_1_1987", "iso_ir_100", "latin"}};
-  for (int kind = UTF8; kind <= LATIN1; kind++) {
-    for (int i = 0; aliases[kind][i]; i++) {
-      if (zx_equal(key, aliases[kind][i])) {
-        return kind;
-      }
-    }
-  }
-  return -1;
-}
-
 static Value positional_argument(Value args, const char *function) {
   Value kw;
   size_t count = py_split_args(args, &kw);
@@ -127,8 +110,7 @@ static Value find_codec(Value registry, Value name) {
       py_throw("ValueError", "embedded null character");
     }
   }
-  Value key =
-      py_lower(zxv_call1(zxv_import("./encodings.c", "normalize_encoding"), name));
+  Value key = py_lower(normalize_name(name));
   Value cache = zx_get(registry, "cache"), slot = zx_join("$", key);
   Value info = zx_get(cache, slot);
   if (!py_absent(info)) {

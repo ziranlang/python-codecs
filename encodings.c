@@ -2,35 +2,100 @@
 #include "../python/py_text.h"
 #include <zx.h>
 
-/* Collapse punctuation between words. Dots are part of package names. */
+#include "names.h"
+
+extern Value normalize_encoding(Value encoding);
+extern Value search_function(Value encoding);
+extern Value CodecRegistryError;
+
+static Value encoding_argument(Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  const char *names[] = {"encoding"};
+  py_validate_keywords(kw, n, names, 1);
+  if (n > 1) {
+    py_throw("TypeError", "expected one encoding name");
+  }
+  return py_require_arg(args, n, 0, kw, "encoding");
+}
+
 static Value normalize(Value unused, Value args) {
   (void)unused;
-  Value input = zx_get(args, 0);
-  int bytes = py_is_bytes(input);
-  if (!bytes && !zxv_is_string(input)) {
-    py_throw("TypeError", "expected an encoding name");
-  }
-  Value result = zx_array();
-  int separator = 0;
-  for (int i = 0; i < zx_length(input); i++) {
-    int c = bytes ? (int)zx_number(zx_get(input, i)) : (int)zx_char_code(input, i);
-    if (bytes && c > 127) {
-      py_throw("UnicodeDecodeError", "encoding name must be ASCII");
+  return normalize_name(encoding_argument(args));
+}
+
+/* Unlike codecs.lookup, direct package search does not lowercase the
+ * spelling or consult user callbacks. Its cache keeps the original input
+ * as the key, including distinctions between str and bytes. */
+static Value search(Value cache, Value args) {
+  Value name = encoding_argument(args), key = normalize_name(name);
+  if (encoding_kind(key) < 0) {
+    Value alias = zxv_replace_all(key, zx("."), zx("_"));
+    if (encoding_kind(alias) < 0 || zx_equal(alias, "utf_8") ||
+        zx_equal(alias, "latin_1")) {
+      return zx_null();
     }
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-        c == '.') {
-      if (separator && zx_length(result)) {
-        zxv_append(result, zx("_"));
-      }
-      zxv_append(result, zxv_char(c));
-      separator = 0;
-    } else {
-      separator = 1;
-    }
+    key = alias;
   }
-  return py_join(zx(""), result);
+  Value slot;
+  if (py_is_bytes(name)) {
+    Value decoded = zx_call(zxv_import("./codecs.c", "ascii_decode"), name);
+    slot = zx_join("b:", zx_get(decoded, 0));
+  } else {
+    slot = zx_join("s:", name);
+  }
+  Value found = zx_get(cache, slot);
+  if (!py_absent(found)) {
+    return found;
+  }
+  Value codec = zx_call(zxv_import("./codecs.c", "lookup"), key);
+  if (!zx_equal(key, name)) {
+    Value fields = py_to_array(codec);
+    zxv_append(fields, zx_get(codec, "incrementalencoder"));
+    zxv_append(fields, zx_get(codec, "incrementaldecoder"));
+    zxv_append(fields, zx_get(codec, "name"));
+    codec = zxv_call(zxv_import("./codecs.c", "CodecInfo"), fields);
+  }
+  zx_set(cache, slot, codec);
+  return codec;
+}
+
+static Value set_registry_attribute(Value error, Value args) {
+  Value key = zx_get(args, 0), value = zx_get(args, 1);
+  if (zx_equal(key, "args")) {
+    value = py_tuple_from_array(py_to_array(value));
+  }
+  zx_set(error, key, value);
+  return zx_null();
+}
+
+static Value new_registry_error(Value context, Value args) {
+  Value kw;
+  py_split_args(args, &kw);
+  if (!py_absent(kw) && zx_length(zxv_keys(kw))) {
+    py_throw("TypeError", "CodecRegistryError() takes no keyword arguments");
+  }
+  Value type = zx_get(context, 0);
+  Value error = zxv_invoke_values(zx_get(type, "__base__"), args);
+  zx_set(error, "$type", type);
+  zx_set(error, "kind", "CodecRegistryError");
+  zx_set(error, "__setattr__", zxv_bind(set_registry_attribute, error));
+  return error;
 }
 
 static void zx_module_init(void) {
+  zxv_declared_public();
+  Value types = zxv_import("ziran/python/exceptions.c", "types");
+  Value context = zx_array(), type = zxv_bind(new_registry_error, context);
+  zx_set(context, 0, type);
+  zx_set(type, "kind", "CodecRegistryError");
+  zx_set(type, "__name__", "CodecRegistryError");
+  zx_set(type, "__module__", "encodings");
+  zx_set(type, "__base__", zx_get(types, "LookupError"));
+  zx_set(type, "__bases__",
+         py_tuple_from_array(
+             zx_list(zx_get(types, "LookupError"), zx_get(types, "SystemError"))));
+  zxv_export("CodecRegistryError", type);
   zxv_export("normalize_encoding", zxv_bind(normalize, zx_null()));
+  zxv_export("search_function", zxv_bind(search, zx_object()));
 }

@@ -1,2 +1,6 @@
 // Generated from the ZX01 image descriptor table.
-export declare function normalize_encoding(...args: any[]): any;
+export declare function search_function(arg0: any): any;
+
+export declare function normalize_encoding(arg0: any): any;
+
+export declare const CodecRegistryError: any;
