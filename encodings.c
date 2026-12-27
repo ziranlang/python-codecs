@@ -7,6 +7,7 @@
 extern Value normalize_encoding(Value encoding);
 extern Value search_function(Value encoding);
 extern Value CodecRegistryError;
+extern Value utf_8;
 
 static Value encoding_argument(Value args) {
   Value kw;
@@ -22,6 +23,39 @@ static Value encoding_argument(Value args) {
 static Value normalize(Value unused, Value args) {
   (void)unused;
   return normalize_name(encoding_argument(args));
+}
+
+/* A registry entry is a new tuple with the codec's shared functions and
+ * classes. Keep the direct package API independent of the lookup cache. */
+static Value new_entry(Value codec) {
+  Value fields = py_to_array(codec);
+  zxv_append(fields, zx_get(codec, "incrementalencoder"));
+  zxv_append(fields, zx_get(codec, "incrementaldecoder"));
+  zxv_append(fields, zx_get(codec, "name"));
+  return zxv_call(zxv_import("./codecs.c", "CodecInfo"), fields);
+}
+
+static Value utf8_entry(Value module, Value args) {
+  if (zx_length(args)) {
+    py_throw("TypeError", "getregentry() takes no arguments");
+  }
+  Value fields = zx_list(zx_get(module, "encode"), zx_get(module, "decode"),
+                         zx_get(module, "StreamReader"), zx_get(module, "StreamWriter"),
+                         zx_get(module, "IncrementalEncoder"),
+                         zx_get(module, "IncrementalDecoder"), "utf-8");
+  return zxv_call(zxv_import("./codecs.c", "CodecInfo"), fields);
+}
+
+static Value utf8_module(void) {
+  Value codec = zx_call(zxv_import("./codecs.c", "lookup"), "utf_8");
+  Value module = zx_props("__name__", "encodings.utf_8", "encode",
+                          zx_get(codec, "encode"), "decode", zx_get(codec, "decode"),
+                          "StreamReader", zx_get(codec, "streamreader"), "StreamWriter",
+                          zx_get(codec, "streamwriter"), "IncrementalEncoder",
+                          zx_get(codec, "incrementalencoder"), "IncrementalDecoder",
+                          zx_get(codec, "incrementaldecoder"));
+  zx_set(module, "getregentry", zxv_bind(utf8_entry, module));
+  return module;
 }
 
 /* Unlike codecs.lookup, direct package search does not lowercase the
@@ -50,11 +84,7 @@ static Value search(Value cache, Value args) {
   }
   Value codec = zx_call(zxv_import("./codecs.c", "lookup"), key);
   if (!zx_equal(key, name)) {
-    Value fields = py_to_array(codec);
-    zxv_append(fields, zx_get(codec, "incrementalencoder"));
-    zxv_append(fields, zx_get(codec, "incrementaldecoder"));
-    zxv_append(fields, zx_get(codec, "name"));
-    codec = zxv_call(zxv_import("./codecs.c", "CodecInfo"), fields);
+    codec = new_entry(codec);
   }
   zx_set(cache, slot, codec);
   return codec;
@@ -96,6 +126,7 @@ static void zx_module_init(void) {
          py_tuple_from_array(
              zx_list(zx_get(types, "LookupError"), zx_get(types, "SystemError"))));
   zxv_export("CodecRegistryError", type);
+  zxv_export("utf_8", utf8_module());
   zxv_export("normalize_encoding", zxv_bind(normalize, zx_null()));
   zxv_export("search_function", zxv_bind(search, zx_object()));
 }

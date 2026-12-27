@@ -1,8 +1,10 @@
 /* Codec error callbacks operate on byte indices when decoding and Unicode
  * character indices when encoding or translating, even on UTF-16 storage. */
+#include "../python-string/py_names.h"
+
 static Value error_handlers;
 
-enum { STRICT, REPLACE, IGNORE, BACKSLASH, XML_REFERENCE };
+enum { STRICT, REPLACE, IGNORE, BACKSLASH, XML_REFERENCE, NAME_REFERENCE };
 
 static Value handler_slot(Value name, int registering) {
   if (!zxv_is_string(name)) {
@@ -64,9 +66,20 @@ static Value hex_escape(unsigned point) {
   return zx(out);
 }
 
+static Value name_escape(unsigned point) {
+  char name[96];
+  if (py_character_name(point, name)) {
+    return zx_join("\\N{", zx(name), "}");
+  }
+  return hex_escape(point);
+}
+
 static Value error_result(int mode, int decode, int encode, Value items, int start,
                           int end) {
   Value pieces = zx_array();
+  if (mode == NAME_REFERENCE && end < start) {
+    end = start;
+  }
   if (mode == REPLACE && decode) {
     zxv_append(pieces, zx("�"));
   } else if (mode != IGNORE) {
@@ -81,8 +94,9 @@ static Value error_result(int mode, int decode, int encode, Value items, int sta
         unsigned point = i < 0    ? 0
                          : decode ? (unsigned)byte_at(items, i)
                                   : py_string_point(zx_get(items, i), &at);
-        zxv_append(pieces, mode == BACKSLASH ? hex_escape(point)
-                                             : zx_join("&#", py_digits(point), ";"));
+        zxv_append(pieces, mode == NAME_REFERENCE ? name_escape(point)
+                           : mode == BACKSLASH    ? hex_escape(point)
+                                               : zx_join("&#", py_digits(point), ";"));
       }
     }
   }
@@ -90,8 +104,9 @@ static Value error_result(int mode, int decode, int encode, Value items, int sta
 }
 
 static Value handle_error(Value policy, Value args) {
-  const char *names[] = {"strict_errors", "replace_errors", "ignore_errors",
-                         "backslashreplace_errors", "xmlcharrefreplace_errors"};
+  const char *names[] = {
+      "strict_errors",           "replace_errors",           "ignore_errors",
+      "backslashreplace_errors", "xmlcharrefreplace_errors", "namereplace_errors"};
   Value error = positional_argument(args, names[(int)zx_number(policy)]);
   Value kind = py_absent(error) ? zx_undefined() : zx_get(error, "kind");
   int mode = zx_number(policy);
@@ -103,7 +118,7 @@ static Value handle_error(Value policy, Value args) {
   }
   int decode = zx_equal(kind, "UnicodeDecodeError"),
       encode = zx_equal(kind, "UnicodeEncodeError");
-  if (!encode && (mode == XML_REFERENCE ||
+  if (!encode && (mode == XML_REFERENCE || mode == NAME_REFERENCE ||
                   (!decode && !zx_equal(kind, "UnicodeTranslateError")))) {
     py_throw_val("TypeError", zx_join("don't know how to handle ",
                                       py_absent(kind) ? py_type_name(error) : kind,
@@ -217,6 +232,7 @@ static Value encode_with_handler(Value input, int kind, Value name) {
     }
     /* Avoid re-indexing the entire input at every alternating error. */
     int mode = zx_equal(name, "xmlcharrefreplace")  ? XML_REFERENCE
+               : zx_equal(name, "namereplace")      ? NAME_REFERENCE
                : zx_equal(name, "backslashreplace") ? BACKSLASH
                                                     : -1;
     if (mode >= 0 && zx_equal(find_handler(name), zx_get(error_handlers, mode))) {

@@ -23,6 +23,7 @@ extern Value ignore_errors(Value exception);
 extern Value replace_errors(Value exception);
 extern Value backslashreplace_errors(Value exception);
 extern Value xmlcharrefreplace_errors(Value exception);
+extern Value namereplace_errors(Value exception);
 extern Value lookup_error(const char *name);
 extern Value register_error(const char *name, Value handler);
 extern Value CodecInfo;
@@ -416,6 +417,7 @@ static void zx_module_init(void) {
   zxv_export("backslashreplace_errors", builtin_handler("backslashreplace", BACKSLASH));
   zxv_export("xmlcharrefreplace_errors",
              builtin_handler("xmlcharrefreplace", XML_REFERENCE));
+  zxv_export("namereplace_errors", builtin_handler("namereplace", NAME_REFERENCE));
   /* ZX uses little-endian byte order. The legacy names share the same bytes. */
   Value be16 = zxv_new_bytes(zx_list(0xfe, 0xff));
   Value le16 = zxv_new_bytes(zx_list(0xff, 0xfe));

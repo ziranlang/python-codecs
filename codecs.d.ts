@@ -74,6 +74,8 @@ export declare const BOM_UTF16_LE: any;
 export declare const BOM_UTF16_BE: any;
 export declare const BOM_UTF8: any;
 
+export declare function namereplace_errors(arg0: any): any;
+
 export declare function xmlcharrefreplace_errors(arg0: any): any;
 
 export declare function backslashreplace_errors(arg0: any): any;

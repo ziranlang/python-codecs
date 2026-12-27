@@ -3,4 +3,5 @@ export declare function search_function(arg0: any): any;
 
 export declare function normalize_encoding(arg0: any): any;
 
+export declare const utf_8: any;
 export declare const CodecRegistryError: any;
