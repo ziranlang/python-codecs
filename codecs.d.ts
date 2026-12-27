@@ -10,15 +10,32 @@ export declare function getwriter(arg0: string): any;
 
 export declare function getreader(arg0: string): any;
 
+export declare function iterdecode(arg0: any, arg1: string, arg2?: string): any;
+
+export declare function iterencode(arg0: any, arg1: string, arg2?: string): any;
+
+export declare function getincrementaldecoder(arg0: string): any;
+
+export declare function getincrementalencoder(arg0: string): any;
+
+export declare function getdecoder(arg0: string): any;
+
+export declare function getencoder(arg0: string): any;
+
+export declare function decode(arg0: any, arg1?: string, arg2?: string): any;
+
+export declare function encode(arg0: any, arg1?: string, arg2?: string): any;
+
+export declare function register(arg0: any): any;
+
+export declare function lookup(arg0: string): any;
+
+export declare const CodecInfo: any;
 export declare const StreamRecoder: any;
 export declare const StreamReaderWriter: any;
 export declare const StreamWriter: any;
 export declare const StreamReader: any;
 export declare const Codec: any;
-
-export declare function getdecoder(arg0: string): any;
-
-export declare function getencoder(arg0: string): any;
 
 export declare function latin_1_decode(arg0: any, arg1?: string): any;
 
@@ -31,14 +48,6 @@ export declare function ascii_encode(arg0: string, arg1?: string): any;
 export declare function utf_8_decode(arg0: any, arg1?: string, arg2?: boolean): any;
 
 export declare function utf_8_encode(arg0: string, arg1?: string): any;
-
-export declare function decode(arg0: any, arg1?: string, arg2?: string): any;
-
-export declare function encode(arg0: any, arg1?: string, arg2?: string): any;
-
-export declare function getincrementaldecoder(arg0: string): any;
-
-export declare function getincrementalencoder(arg0: string): any;
 
 export declare const IncrementalDecoder: any;
 export declare const IncrementalEncoder: any;

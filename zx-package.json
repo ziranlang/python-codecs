@@ -21,6 +21,7 @@
   },
   "hosts": {
     "include": [
+      "registry.h",
       "streams.h"
     ]
   },

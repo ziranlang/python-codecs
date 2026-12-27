@@ -429,8 +429,7 @@ static Value stream_type(int mode, int kind, Value base) {
 
 static Value stream_table(int mode, Value base) {
   return zx_list(stream_type(mode, UTF8, base), stream_type(mode, ASCII, base),
-                 stream_type(mode, LATIN1, base),
-                 mode == READER ? "getreader" : "getwriter");
+                 stream_type(mode, LATIN1, base));
 }
 
 static Value encoded_file(Value ctx, Value args) {
@@ -448,10 +447,11 @@ static Value encoded_file(Value ctx, Value args) {
     name = data;
   }
   Value errors = py_arg(args, n, 3, kw, "errors", zx("strict"));
-  int front = encoding(data), back = encoding(name);
-  Value self = zx_call(zx_get(ctx, 0), file, zx_get(zx_get(ctx, 1), front),
-                       zx_get(zx_get(ctx, 2), front), zx_get(zx_get(ctx, 3), back),
-                       zx_get(zx_get(ctx, 4), back), errors);
+  Value registry = zx_get(ctx, 1);
+  Value front = find_codec(registry, data), back = find_codec(registry, name);
+  Value self =
+      zx_call(zx_get(ctx, 0), file, zx_get(front, "encode"), zx_get(front, "decode"),
+              zx_get(back, "streamreader"), zx_get(back, "streamwriter"), errors);
   zx_set(self, "data_encoding", data);
   zx_set(self, "file_encoding", name);
   return self;

@@ -18,6 +18,9 @@ extern Value BOM32_BE;
 extern Value BOM32_LE;
 extern Value BOM64_BE;
 extern Value BOM64_LE;
+extern Value CodecInfo;
+extern Value lookup(const char *encoding);
+ZX_NAME("register") extern Value codec_register(Value fn);
 extern Value Codec;
 extern Value StreamReader;
 extern Value StreamWriter;
@@ -38,6 +41,10 @@ extern Value getencoder(const char *encoding);
 extern Value getdecoder(const char *encoding);
 /* ZX source annotations apply to the entire parameter line. */
 // clang-format off
+extern Value iterencode(Value iterator, const char *encoding,
+    ZX_OPTIONAL const char *errors);
+extern Value iterdecode(Value iterator, const char *encoding,
+    ZX_OPTIONAL const char *errors);
 extern Value encode(Value obj,
     ZX_OPTIONAL const char *encoding,
     ZX_OPTIONAL const char *errors);
@@ -61,30 +68,7 @@ extern Value latin_1_decode(Value input,
 
 enum { UTF8, ASCII, LATIN1 };
 
-static int encoding(Value name) {
-  if (zx_equal(name, zx_undefined())) {
-    return UTF8;
-  }
-  if (!zxv_is_string(name)) {
-    py_throw("TypeError", "encoding must be a string");
-  }
-  Value normalized = zxv_call1(zxv_import("./encodings.c", "normalize_encoding"), name);
-  Value key = py_lower(normalized);
-  if (zx_equal(key, "utf_8") || zx_equal(key, "utf8") || zx_equal(key, "utf") ||
-      zx_equal(key, "u8")) {
-    return UTF8;
-  }
-  if (zx_equal(key, "ascii") || zx_equal(key, "us_ascii") || zx_equal(key, "646")) {
-    return ASCII;
-  }
-  if (zx_equal(key, "latin_1") || zx_equal(key, "latin1") ||
-      zx_equal(key, "iso8859_1") || zx_equal(key, "iso_8859_1") ||
-      zx_equal(key, "l1")) {
-    return LATIN1;
-  }
-  py_throw_val("LookupError", zx_join("unknown encoding: ", name));
-  return -1;
-}
+#include "registry.h"
 
 static int policy(Value errors) {
   if (zx_equal(errors, zx_undefined()) || zx_equal(errors, "strict")) {
@@ -329,18 +313,6 @@ static Value decode_pair(Value codec, Value args) {
   return py_tuple_from_array(zx_list(result, zx_length(data)));
 }
 
-static Value convert(Value decoding, Value args) {
-  Value kw;
-  size_t n = py_split_args(args, &kw);
-  Value input = py_require_arg(args, n, 0, kw, "obj");
-  Value codec = zx(encoding(py_arg(args, n, 1, kw, "encoding", zx_undefined())));
-  Value errors = py_arg(args, n, 2, kw, "errors", zx("strict"));
-  Value pair = zx_truth(decoding)
-                   ? decode_pair(codec, zx_list(input, errors, zx_bool(1)))
-                   : encode_pair(codec, zx_list(input, errors));
-  return zx_get(pair, 0);
-}
-
 /* The UTF-8 registry decoder consumes a complete input. The low-level
  * utf_8_decode also supports an incomplete final multibyte sequence. */
 static Value complete_utf8(Value codec, Value args) {
@@ -359,29 +331,6 @@ static Value complete_utf8(Value codec, Value args) {
   }
   Value errors = py_arg(args, n, 1, kw, "errors", zx("strict"));
   return decode_pair(codec, zx_list(input, errors, zx_bool(1)));
-}
-
-static Value lookup_function(Value table, Value args) {
-  const char *const names[] = {"encoding"};
-  Value kw;
-  size_t n = py_split_args(args, &kw);
-  py_validate_keywords(kw, n, names, 1);
-  Value key = py_arg(args, n, 0, kw, "encoding", zx_undefined());
-  if (zx_equal(key, zx_undefined())) {
-    py_throw_val("TypeError",
-                 zx_join(zx_get(table, 3),
-                         "() missing 1 required positional argument: 'encoding'"));
-  }
-  if (n > 1) {
-    py_throw_val("TypeError",
-                 zx_join(zx_get(table, 3), "() takes 1 positional argument but ",
-                         py_digits(n), " were given"));
-  }
-  if (!zxv_is_string(key)) {
-    py_throw_val("TypeError",
-                 zx_join("lookup() argument must be str, not ", py_type_name(key)));
-  }
-  return zx_get(table, encoding(key));
 }
 
 static void incremental_arity(Value self, const char *name, size_t count, int minimum,
@@ -521,8 +470,7 @@ static Value incremental_type(int kind, int decoding, Value base) {
 static Value incremental_table(int decoding, Value base) {
   return zx_list(incremental_type(UTF8, decoding, base),
                  incremental_type(ASCII, decoding, base),
-                 incremental_type(LATIN1, decoding, base),
-                 decoding ? "getincrementaldecoder" : "getincrementalencoder");
+                 incremental_type(LATIN1, decoding, base));
 }
 
 #include "streams.h"
@@ -553,29 +501,19 @@ static void zx_module_init(void) {
   Value decoder_base = incremental_type(-1, 1, zx_null());
   zxv_export("IncrementalEncoder", encoder_base);
   zxv_export("IncrementalDecoder", decoder_base);
-  zxv_export("getincrementalencoder",
-             zxv_bind(lookup_function, incremental_table(0, encoder_base)));
-  zxv_export("getincrementaldecoder",
-             zxv_bind(lookup_function, incremental_table(1, decoder_base)));
-
   Value utf8 = zxv_bind(encode_pair, zx(UTF8));
   Value ascii = zxv_bind(encode_pair, zx(ASCII));
   Value latin1 = zxv_bind(encode_pair, zx(LATIN1));
   Value read_ascii = zxv_bind(decode_pair, zx(ASCII));
   Value read_latin1 = zxv_bind(decode_pair, zx(LATIN1));
-  zxv_export("encode", zxv_bind(convert, zx_bool(0)));
-  zxv_export("decode", zxv_bind(convert, zx_bool(1)));
   zxv_export("utf_8_encode", utf8);
   zxv_export("utf_8_decode", zxv_bind(decode_pair, zx(UTF8)));
   zxv_export("ascii_encode", ascii);
   zxv_export("ascii_decode", read_ascii);
   zxv_export("latin_1_encode", latin1);
   zxv_export("latin_1_decode", read_latin1);
-  Value encoders = zx_list(utf8, ascii, latin1, "getencoder");
-  Value decoders =
-      zx_list(zxv_bind(complete_utf8, zx(UTF8)), read_ascii, read_latin1, "getdecoder");
-  zxv_export("getencoder", zxv_bind(lookup_function, encoders));
-  zxv_export("getdecoder", zxv_bind(lookup_function, decoders));
+  Value encoders = zx_list(utf8, ascii, latin1);
+  Value decoders = zx_list(zxv_bind(complete_utf8, zx(UTF8)), read_ascii, read_latin1);
   Value codec = stream_type(CODEC, -1, zx_null());
   Value reader = stream_type(READER, -1, codec),
         writer = stream_type(WRITER, -1, codec);
@@ -586,8 +524,36 @@ static void zx_module_init(void) {
   zxv_export("StreamWriter", writer);
   zxv_export("StreamReaderWriter", stream_type(DUPLEX, -1, zx_null()));
   zxv_export("StreamRecoder", recoder);
-  zxv_export("getreader", zxv_bind(lookup_function, readers));
-  zxv_export("getwriter", zxv_bind(lookup_function, writers));
-  zxv_export("EncodedFile", zxv_bind(encoded_file, zx_list(recoder, encoders, decoders,
-                                                           readers, writers)));
+  Value ctx = zx_array(), type = zxv_bind(codec_info, ctx);
+  zx_set(ctx, 0, type);
+  zx_set(type, "__name__", "CodecInfo");
+  zx_set(type, "__module__", "codecs");
+  zx_set(type, "_is_text_encoding", zx_bool(1));
+  Value tables =
+      zx_list(encoders, decoders, readers, writers, incremental_table(0, encoder_base),
+              incremental_table(1, decoder_base));
+  Value registry = zx_props("search", zx_array(), "cache", zx_object(), "type", type,
+                            "tables", tables);
+  zxv_export("CodecInfo", type);
+  zxv_export("lookup", zxv_bind(lookup_codec, registry));
+  zxv_export("register", zxv_bind(register_search, registry));
+  zxv_export("encode", zxv_bind(convert, zx_list(registry, zx_bool(0))));
+  zxv_export("decode", zxv_bind(convert, zx_list(registry, zx_bool(1))));
+  zxv_export("getencoder",
+             zxv_bind(lookup_function, zx_list(registry, "getencoder", "encode")));
+  zxv_export("getdecoder",
+             zxv_bind(lookup_function, zx_list(registry, "getdecoder", "decode")));
+  Value encoder = zxv_bind(lookup_function, zx_list(registry, "getincrementalencoder",
+                                                    "incrementalencoder"));
+  Value decoder = zxv_bind(lookup_function, zx_list(registry, "getincrementaldecoder",
+                                                    "incrementaldecoder"));
+  zxv_export("getincrementalencoder", encoder);
+  zxv_export("getincrementaldecoder", decoder);
+  zxv_export("iterencode", zxv_bind(iter_convert, zx_list(encoder, zx_bool(0))));
+  zxv_export("iterdecode", zxv_bind(iter_convert, zx_list(decoder, zx_bool(1))));
+  zxv_export("getreader",
+             zxv_bind(lookup_function, zx_list(registry, "getreader", "streamreader")));
+  zxv_export("getwriter",
+             zxv_bind(lookup_function, zx_list(registry, "getwriter", "streamwriter")));
+  zxv_export("EncodedFile", zxv_bind(encoded_file, zx_list(recoder, registry)));
 }
