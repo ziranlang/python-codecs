@@ -18,6 +18,10 @@ extern Value BOM32_BE;
 extern Value BOM32_LE;
 extern Value BOM64_BE;
 extern Value BOM64_LE;
+extern Value IncrementalEncoder;
+extern Value IncrementalDecoder;
+extern Value getincrementalencoder(const char *encoding);
+extern Value getincrementaldecoder(const char *encoding);
 extern Value getencoder(const char *encoding);
 extern Value getdecoder(const char *encoding);
 /* ZX source annotations apply to the entire parameter line. */
@@ -256,6 +260,147 @@ static Value lookup_function(Value table, Value args) {
   return zx_get(table, encoding(key));
 }
 
+static void incremental_arity(Value self, const char *name, size_t count, int minimum,
+                              int maximum) {
+  if (count <= maximum) {
+    return;
+  }
+  Value message =
+      minimum == maximum
+          ? zx_join("takes ", py_digits(minimum + 1),
+                    minimum ? " positional arguments" : " positional argument")
+          : zx_join("takes from ", py_digits(minimum + 1), " to ",
+                    py_digits(maximum + 1), " positional arguments");
+  py_throw_val("TypeError", zx_join(zx_get(self, "$owner"), ".", name, "() ", message,
+                                    " but ", py_digits(count + 1), " were given"));
+}
+
+static Value incremental_input(Value self, const char *method, const char *name,
+                               Value args, size_t n, Value kw) {
+  Value input = py_arg(args, n, 0, kw, name, zx_undefined());
+  if (zx_equal(input, zx_undefined())) {
+    py_throw_val("TypeError",
+                 zx_join(zx_get(self, "$owner"), ".", method,
+                         "() missing 1 required positional argument: '", name, "'"));
+  }
+  return input;
+}
+
+/* A UTF-8 decoder owns the unconsumed suffix of its last successful call.
+ * Stateless encoders and single-byte decoders have no buffered input. */
+static Value incremental_getstate(Value self, Value args) {
+  incremental_arity(self, "getstate", zx_length(args), 0, 0);
+  if (!zx_truth(zx_get(self, "$decode"))) {
+    return zx(0);
+  }
+  return py_tuple_from_array(zx_list(zx_get(self, "$pending"), 0));
+}
+
+static Value incremental_setstate(Value self, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  incremental_arity(self, "setstate", n, 1, 1);
+  Value state = incremental_input(self, "setstate", "state", args, n, kw);
+  if (zx_truth(zx_get(self, "$buffered"))) {
+    zx_set(self, "$pending", zx_get(state, 0));
+  }
+  return zx_null();
+}
+
+static Value incremental_reset(Value self, Value args) {
+  incremental_arity(self, "reset", zx_length(args), 0, 0);
+  if (zx_truth(zx_get(self, "$buffered"))) {
+    zx_set(self, "$pending", zxv_new_bytes(zx(0)));
+  }
+  return zx_null();
+}
+
+static Value incremental_convert(Value self, Value args) {
+  const char *const names[] = {"input", "final"};
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  py_validate_keywords(kw, n, names, 2);
+  const char *method = zx_truth(zx_get(self, "$decode")) ? "decode" : "encode";
+  incremental_arity(self, method, n, 1, 2);
+  Value input = incremental_input(self, method, "input", args, n, kw);
+  Value final = py_arg(args, n, 1, kw, "final", zx_bool(0));
+  Value errors = zx_get(self, "errors"), codec = zx_get(self, "$codec");
+  if (zx_number(codec) < 0) {
+    py_throw("NotImplementedError", "");
+  }
+  if (!zx_truth(zx_get(self, "$decode"))) {
+    return zx_get(encode_pair(codec, zx_list(input, errors)), 0);
+  }
+  Value data = py_contiguous_bytes(input), pending = zx_get(self, "$pending");
+  if (!py_is_bytes(data)) {
+    py_throw("TypeError", "expected bytes-like input");
+  }
+  if (zx_length(pending)) {
+    Value joined = py_to_array(pending);
+    for (int i = 0; i < zx_length(data); i++) {
+      zxv_append(joined, zx_get(data, i));
+    }
+    data = zxv_new_bytes(joined);
+  }
+  Value pair = decode_pair(codec, zx_list(data, errors, final));
+  if (zx_truth(zx_get(self, "$buffered"))) {
+    double used = zx_number(zx_get(pair, 1));
+    Value tail = zx_array();
+    for (double i = used; i < zx_length(data); i++) {
+      zxv_append(tail, zx_get(data, i));
+    }
+    zx_set(self, "$pending", zxv_new_bytes(tail));
+  }
+  return zx_get(pair, 0);
+}
+
+static Value incremental_new(Value context, Value args) {
+  const char *const names[] = {"errors"};
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  py_validate_keywords(kw, n, names, 1);
+  Value errors = py_arg(args, n, 0, kw, "errors", zx("strict"));
+  Value codec = zx_get(context, 0), decoding = zx_get(context, 1);
+  Value self = zx_props("$type", zx_get(context, 2), "$codec", codec, "$decode",
+                        decoding, "errors", errors);
+  zx_set(self, "$buffered", zx_bool(zx_truth(decoding) && zx_number(codec) == UTF8));
+  zx_set(self, "$owner",
+         zx_truth(zx_get(self, "$buffered")) ? "BufferedIncrementalDecoder"
+         : zx_truth(decoding)                ? "IncrementalDecoder"
+                                             : "IncrementalEncoder");
+  incremental_arity(self, "__init__", n, 0, 1);
+  zx_set(self, "$pending", zxv_new_bytes(zx(0)));
+  zx_set(self, zx_truth(decoding) ? "decode" : "encode",
+         zxv_bind(incremental_convert, self));
+  zx_set(self, "reset", zxv_bind(incremental_reset, self));
+  zx_set(self, "getstate", zxv_bind(incremental_getstate, self));
+  zx_set(self, "setstate", zxv_bind(incremental_setstate, self));
+  return self;
+}
+
+static Value incremental_type(int kind, int decoding, Value base) {
+  Value context = zx_list(kind, zx_bool(decoding));
+  Value type = zxv_bind(incremental_new, context);
+  zx_set(context, 2, type);
+  zx_set(type, "__name__", decoding ? "IncrementalDecoder" : "IncrementalEncoder");
+  const char *module = kind == UTF8     ? "encodings.utf_8"
+                       : kind == ASCII  ? "encodings.ascii"
+                       : kind == LATIN1 ? "encodings.latin_1"
+                                        : "codecs";
+  zx_set(type, "__module__", module);
+  if (!py_absent(base)) {
+    zx_set(type, "__base__", base);
+  }
+  return type;
+}
+
+static Value incremental_table(int decoding, Value base) {
+  return zx_list(incremental_type(UTF8, decoding, base),
+                 incremental_type(ASCII, decoding, base),
+                 incremental_type(LATIN1, decoding, base),
+                 decoding ? "getincrementaldecoder" : "getincrementalencoder");
+}
+
 static void zx_module_init(void) {
   zxv_declared_public();
   /* ZX uses little-endian byte order. The legacy names share the same bytes. */
@@ -277,6 +422,15 @@ static void zx_module_init(void) {
   zxv_export("BOM32_LE", le16);
   zxv_export("BOM64_BE", be32);
   zxv_export("BOM64_LE", le32);
+
+  Value encoder_base = incremental_type(-1, 0, zx_null());
+  Value decoder_base = incremental_type(-1, 1, zx_null());
+  zxv_export("IncrementalEncoder", encoder_base);
+  zxv_export("IncrementalDecoder", decoder_base);
+  zxv_export("getincrementalencoder",
+             zxv_bind(lookup_function, incremental_table(0, encoder_base)));
+  zxv_export("getincrementaldecoder",
+             zxv_bind(lookup_function, incremental_table(1, decoder_base)));
 
   Value utf8 = zxv_bind(encode_pair, zx(UTF8));
   Value ascii = zxv_bind(encode_pair, zx(ASCII));

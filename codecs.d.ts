@@ -19,6 +19,12 @@ export declare function decode(arg0: any, arg1?: string, arg2?: string): any;
 
 export declare function encode(arg0: any, arg1?: string, arg2?: string): any;
 
+export declare function getincrementaldecoder(arg0: string): any;
+
+export declare function getincrementalencoder(arg0: string): any;
+
+export declare const IncrementalDecoder: any;
+export declare const IncrementalEncoder: any;
 export declare const BOM64_LE: any;
 export declare const BOM64_BE: any;
 export declare const BOM32_LE: any;
