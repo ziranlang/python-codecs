@@ -18,6 +18,13 @@ extern Value BOM32_BE;
 extern Value BOM32_LE;
 extern Value BOM64_BE;
 extern Value BOM64_LE;
+extern Value strict_errors(Value exception);
+extern Value ignore_errors(Value exception);
+extern Value replace_errors(Value exception);
+extern Value backslashreplace_errors(Value exception);
+extern Value xmlcharrefreplace_errors(Value exception);
+extern Value lookup_error(const char *name);
+extern Value register_error(const char *name, Value handler);
 extern Value CodecInfo;
 extern Value lookup(const char *encoding);
 ZX_NAME("register") extern Value codec_register(Value fn);
@@ -69,6 +76,7 @@ extern Value latin_1_decode(Value input,
 enum { UTF8, ASCII, LATIN1 };
 
 #include "registry.h"
+#include "handlers.h"
 
 static int policy(Value errors) {
   if (zx_equal(errors, zx_undefined()) || zx_equal(errors, "strict")) {
@@ -80,33 +88,7 @@ static int policy(Value errors) {
   if (zx_equal(errors, "ignore")) {
     return 2;
   }
-  py_throw("LookupError", "unsupported error handler");
   return -1;
-}
-
-/* The repr of the character a codec refused, as a UnicodeEncodeError shows it. */
-static Value char_repr(Value input, double start, double count) {
-  double at = start;
-  unsigned cp = code_point(input, &at, start + count);
-  if (cp == 0xfffd) {
-    cp = (unsigned)zx_char_code(input, start);
-  }
-  Value body;
-  char buffer[16];
-  int printable = cp >= 0x20 && cp < 0x7f;
-  if (printable) {
-    body = zxv_units(input, start, count);
-  } else if (cp < 0x100) {
-    snprintf(buffer, sizeof buffer, "\\x%02x", cp);
-    body = zx(buffer);
-  } else if (cp < 0x10000) {
-    snprintf(buffer, sizeof buffer, "\\u%04x", cp);
-    body = zx(buffer);
-  } else {
-    snprintf(buffer, sizeof buffer, "\\U%08x", cp);
-    body = zx(buffer);
-  }
-  return zx_join("'", body, "'");
 }
 
 static Value encode_pair(Value codec, Value args) {
@@ -114,72 +96,27 @@ static Value encode_pair(Value codec, Value args) {
   if (!zxv_is_string(input)) {
     py_throw("TypeError", "expected a string");
   }
-  Value handler = zx_get(args, 1);
-  int xml = zx_equal(handler, "xmlcharrefreplace");
-  int escape = zx_equal(handler, "surrogateescape");
-  int kind = (int)zx_number(codec), errors = xml ? 1 : escape ? 0 : policy(handler);
-  Value output = zx_array();
-  int count = 0;
-  for (double i = 0; i < zx_length(input); i++) {
-    double start = i;
-    unsigned cp = code_point(input, &i, zx_length(input));
+  Value handler = zx_get(args, 1), output = zx_array();
+  int kind = zx_number(codec), errors = policy(handler);
+  size_t at = 0, count = 0;
+  while (at < zx_length(input)) {
+    unsigned point = py_string_point(input, &at);
     count++;
-    int bad = (kind == ASCII && cp > 127) || (kind == LATIN1 && cp > 255) ||
-              (cp == 0xfffd && zx_char_code(input, start) != 0xfffd);
-    if (bad) {
-      /* Only lone low surrogates in this range represent escaped bytes.
-       * A low unit in a valid supplementary character is part of its scalar. */
-      unsigned unit = (unsigned)zx_char_code(input, start);
-      if (escape && unit >= 0xdc80 && unit <= 0xdcff) {
-        zxv_append(output, zx(unit - 0xdc00));
+    if (!encodable(kind, point)) {
+      if (errors == IGNORE) {
         continue;
       }
-      if (xml) {
-        unsigned scalar = cp == 0xfffd ? (unsigned)zx_char_code(input, start) : cp;
-        Value reference = zx_join("&#", py_digits(scalar), ";");
-        if (kind == UTF8) {
-          zxv_append(output, reference);
-        } else {
-          for (int j = 0; j < zx_length(reference); j++) {
-            zxv_append(output, zx(zx_char_code(reference, j)));
-          }
-        }
-        continue;
+      if (errors != REPLACE) {
+        return encode_with_handler(input, kind, handler);
       }
-      if (!errors) {
-        py_throw_val(
-            "UnicodeEncodeError",
-            kind == UTF8
-                ? zx_join("'utf-8' codec can't encode character ",
-                          char_repr(input, start, i + 1 - start), " in position ",
-                          zxv_to_string(zx((double)count - 1)),
-                          ": surrogates not allowed")
-                : zx_join("'", kind == ASCII ? "ascii" : "latin-1",
-                          "' codec can't encode character ",
-                          char_repr(input, start, i + 1 - start), " in position ",
-                          zxv_to_string(zx((double)count - 1)),
-                          kind == ASCII ? ": ordinal not in range(128)"
-                                        : ": ordinal not in range(256)"));
-      }
-      if (errors == 2) {
-        continue;
-      }
-      cp = '?';
+      point = '?';
     }
-    if (kind != UTF8) {
-      zxv_append(output, zx(cp));
-    } else if (escape) {
-      unsigned char encoded[4];
-      size_t width = zx_text_utf8_sequence(cp, encoded);
-      for (size_t j = 0; j < width; j++) {
-        zxv_append(output, zx(encoded[j]));
-      }
-    } else if (errors) {
-      zxv_append(output, bad ? zx("?") : zxv_units(input, start, i + 1 - start));
+    if (kind != UTF8 || errors == IGNORE || errors == REPLACE) {
+      emit_point(output, kind, point);
     }
   }
-  Value bytes = kind == UTF8 && !escape
-                    ? utf8_bytes(errors ? py_join(zx(""), output) : input)
+  Value bytes = kind == UTF8 && errors != IGNORE && errors != REPLACE
+                    ? utf8_bytes(input)
                     : zxv_new_bytes(output);
   return py_tuple_from_array(zx_list(bytes, count));
 }
@@ -204,7 +141,8 @@ static Value utf8_result(Value request, Value ignored) {
 
 /* surrogateescape preserves each undecodable high byte as U+DC80..U+DCFF.
  * Leave an incomplete UTF-8 prefix for the incremental decoder's next chunk. */
-static Value decode_escaped(Value data, int utf8, int final) {
+static Value decode_with_handler(Value data, int utf8, int final, Value handler) {
+  int escape = zx_equal(handler, "surrogateescape");
   Text out = {zx_array(), zx(""), 0};
   size_t at = 0, length = (size_t)zx_length(data);
   while (at < length) {
@@ -214,6 +152,8 @@ static Value decode_escaped(Value data, int utf8, int final) {
       at++;
       continue;
     }
+    const char *reason = "ordinal not in range(128)";
+    size_t end = at + 1;
     if (utf8) {
       unsigned char bytes[4];
       bytes[0] = (unsigned char)first;
@@ -237,49 +177,31 @@ static Value decode_escaped(Value data, int utf8, int final) {
       if (!final && (status == ZX_TEXT_SPLIT || split_surrogate)) {
         break;
       }
+      unsigned low = zx_text_second_low(first), high = zx_text_second_high(first);
+      while (end - at < size && bytes[end - at] >= low && bytes[end - at] <= high) {
+        end++;
+        low = 0x80;
+        high = 0xbf;
+      }
+      reason = width == 1                ? "invalid start byte"
+               : status == ZX_TEXT_SPLIT ? "unexpected end of data"
+                                         : "invalid continuation byte";
     }
-    append(&out, 0xdc00 + first);
-    at++;
+    if (escape) {
+      append(&out, 0xdc00 + first);
+      at++;
+    } else {
+      Value error = coding_error(1, utf8 ? UTF8 : ASCII, data, at, end, reason);
+      if (zx_equal(handler, "strict")) {
+        zxv_throw(error);
+      }
+      Value replacement = recover(handler, error, 1, length, &at);
+      for (int i = 0; i < zx_length(replacement); i++) {
+        append(&out, (unsigned)zx_char_code(replacement, i));
+      }
+    }
   }
   return py_tuple_from_array(zx_list(joined(&out), at));
-}
-
-/* The shared decoder reports failure without Python exception state. Locate
- * the first invalid scalar only on that path, including valid prefix bytes
- * in the error span and leaving the next start byte for the next operation. */
-static void decoding_error(Value data, const char *name, size_t start, size_t end,
-                           const char *reason) {
-  Value type =
-      zx_get(zxv_import("ziran/python/exceptions.c", "types"), "UnicodeDecodeError");
-  zxv_throw(zx_call(type, name, data, start, end, reason));
-}
-
-static void utf8_error(Value data) {
-  size_t size, at = 0;
-  uint8_t *bytes = py_bytes_data(data, &size);
-  while (at < size) {
-    unsigned cp;
-    ZxTextStatus status = zx_text_utf8_next(bytes, size, &at, &cp);
-    if (status == ZX_TEXT_OK) {
-      continue;
-    }
-    unsigned lead = bytes[at];
-    size_t end = at + 1;
-    unsigned width = zx_text_continuation_count(lead);
-    unsigned lo = zx_text_second_low(lead), hi = zx_text_second_high(lead);
-    while (end < size && end <= at + width && bytes[end] >= lo && bytes[end] <= hi) {
-      end++;
-      lo = 0x80;
-      hi = 0xbf;
-    }
-    free(bytes);
-    decoding_error(data, "utf-8", at, end,
-                   !width                    ? "invalid start byte"
-                   : status == ZX_TEXT_SPLIT ? "unexpected end of data"
-                                             : "invalid continuation byte");
-    return;
-  }
-  free(bytes);
 }
 
 static Value decode_pair(Value codec, Value args) {
@@ -288,18 +210,20 @@ static Value decode_pair(Value codec, Value args) {
     py_throw("TypeError", "expected bytes-like input");
   }
   int kind = (int)zx_number(codec);
-  int escape = zx_equal(zx_get(args, 1), "surrogateescape");
-  if (escape && kind != LATIN1) {
-    return decode_escaped(data, kind == UTF8, zx_truth(zx_get(args, 2)));
+  Value handler = zx_get(args, 1);
+  int errors = kind == LATIN1 ? 0 : policy(handler);
+  if (errors < 0) {
+    return decode_with_handler(data, kind == UTF8, zx_truth(zx_get(args, 2)), handler);
   }
-  int errors = escape ? 0 : policy(zx_get(args, 1));
   if (kind == UTF8) {
     Value request = zx_list(data, zx_get(args, 2), zx(errors == 2 ? 2 : !errors));
     Value result = zxv_protect(zxv_bind(utf8_result, request));
     if (!zx_truth(zx_get(result, 0))) {
       Value error = zx_get(result, 1);
       if (zx_equal(zx_get(error, "code"), "ERR_ENCODING_INVALID_ENCODED_DATA")) {
-        utf8_error(data);
+        /* The shared decoder reports failure without a Python exception.
+         * Locate the first invalid span with the same scanner as callbacks. */
+        return decode_with_handler(data, 1, zx_truth(zx_get(args, 2)), zx("strict"));
       }
       zxv_throw(error);
     }
@@ -308,7 +232,8 @@ static Value decode_pair(Value codec, Value args) {
   double invalid;
   Value result = zx_bytes_decode_single(data, kind == ASCII, errors, &invalid);
   if (invalid >= 0) {
-    decoding_error(data, "ascii", invalid, invalid + 1, "ordinal not in range(128)");
+    zxv_throw(coding_error(1, ASCII, data, invalid, invalid + 1,
+                           "ordinal not in range(128)"));
   }
   return py_tuple_from_array(zx_list(result, zx_length(data)));
 }
@@ -477,6 +402,15 @@ static Value incremental_table(int decoding, Value base) {
 
 static void zx_module_init(void) {
   zxv_declared_public();
+  error_handlers = zx_object();
+  zxv_export("register_error", zxv_bind(register_handler, zx_null()));
+  zxv_export("lookup_error", zxv_bind(lookup_handler, zx_null()));
+  zxv_export("strict_errors", builtin_handler("strict", STRICT));
+  zxv_export("ignore_errors", builtin_handler("ignore", IGNORE));
+  zxv_export("replace_errors", builtin_handler("replace", REPLACE));
+  zxv_export("backslashreplace_errors", builtin_handler("backslashreplace", BACKSLASH));
+  zxv_export("xmlcharrefreplace_errors",
+             builtin_handler("xmlcharrefreplace", XML_REFERENCE));
   /* ZX uses little-endian byte order. The legacy names share the same bytes. */
   Value be16 = zxv_new_bytes(zx_list(0xfe, 0xff));
   Value le16 = zxv_new_bytes(zx_list(0xff, 0xfe));
