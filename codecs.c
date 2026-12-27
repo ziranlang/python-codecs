@@ -92,6 +92,9 @@ static int policy(Value errors) {
 static Value char_repr(Value input, double start, double count) {
   double at = start;
   unsigned cp = code_point(input, &at, start + count);
+  if (cp == 0xfffd) {
+    cp = (unsigned)zx_char_code(input, start);
+  }
   Value body;
   char buffer[16];
   int printable = cp >= 0x20 && cp < 0x7f;
@@ -115,8 +118,10 @@ static Value encode_pair(Value codec, Value args) {
   if (!zxv_is_string(input)) {
     py_throw("TypeError", "expected a string");
   }
-  int xml = zx_equal(zx_get(args, 1), "xmlcharrefreplace");
-  int kind = (int)zx_number(codec), errors = xml ? 1 : policy(zx_get(args, 1));
+  Value handler = zx_get(args, 1);
+  int xml = zx_equal(handler, "xmlcharrefreplace");
+  int escape = zx_equal(handler, "surrogateescape");
+  int kind = (int)zx_number(codec), errors = xml ? 1 : escape ? 0 : policy(handler);
   Value output = zx_array();
   int count = 0;
   for (double i = 0; i < zx_length(input); i++) {
@@ -126,6 +131,13 @@ static Value encode_pair(Value codec, Value args) {
     int bad = (kind == ASCII && cp > 127) || (kind == LATIN1 && cp > 255) ||
               (cp == 0xfffd && zx_char_code(input, start) != 0xfffd);
     if (bad) {
+      /* Only lone low surrogates in this range represent escaped bytes.
+       * A low unit in a valid supplementary character is part of its scalar. */
+      unsigned unit = (unsigned)zx_char_code(input, start);
+      if (escape && unit >= 0xdc80 && unit <= 0xdcff) {
+        zxv_append(output, zx(unit - 0xdc00));
+        continue;
+      }
       if (xml) {
         unsigned scalar = cp == 0xfffd ? (unsigned)zx_char_code(input, start) : cp;
         Value reference = zx_join("&#", py_digits(scalar), ";");
@@ -160,12 +172,19 @@ static Value encode_pair(Value codec, Value args) {
     }
     if (kind != UTF8) {
       zxv_append(output, zx(cp));
+    } else if (escape) {
+      unsigned char encoded[4];
+      size_t width = zx_text_utf8_sequence(cp, encoded);
+      for (size_t j = 0; j < width; j++) {
+        zxv_append(output, zx(encoded[j]));
+      }
     } else if (errors) {
       zxv_append(output, bad ? zx("?") : zxv_units(input, start, i + 1 - start));
     }
   }
-  Value bytes = kind == UTF8 ? utf8_bytes(errors ? py_join(zx(""), output) : input)
-                             : zxv_new_bytes(output);
+  Value bytes = kind == UTF8 && !escape
+                    ? utf8_bytes(errors ? py_join(zx(""), output) : input)
+                    : zxv_new_bytes(output);
   return py_tuple_from_array(zx_list(bytes, count));
 }
 
@@ -179,12 +198,59 @@ static Value utf8_result(Value request, Value ignored) {
   return py_tuple_from_array(zx_list(result, used));
 }
 
+/* surrogateescape preserves each undecodable high byte as U+DC80..U+DCFF.
+ * Leave an incomplete UTF-8 prefix for the incremental decoder's next chunk. */
+static Value decode_escaped(Value data, int utf8, int final) {
+  Text out = {zx_array(), zx(""), 0};
+  size_t at = 0, length = (size_t)zx_length(data);
+  while (at < length) {
+    unsigned first = (unsigned)byte_at(data, at);
+    if (first < 128) {
+      append(&out, first);
+      at++;
+      continue;
+    }
+    if (utf8) {
+      unsigned char bytes[4];
+      bytes[0] = (unsigned char)first;
+      size_t size = 1, width = 1 + zx_text_continuation_count(first);
+      while (size < width && at + size < length) {
+        bytes[size] = (unsigned char)byte_at(data, at + size);
+        size++;
+      }
+      size_t used = 0;
+      unsigned scalar;
+      ZxTextStatus status = zx_text_utf8_next(bytes, size, &used, &scalar);
+      if (status == ZX_TEXT_OK) {
+        append_code(&out, scalar);
+        at += used;
+        continue;
+      }
+      /* CPython defers an ED A0..BF prefix until the third byte, even
+       * though it cannot form a Unicode scalar. */
+      int split_surrogate =
+          first == 0xed && size == 2 && bytes[1] >= 0xa0 && bytes[1] <= 0xbf;
+      if (!final && (status == ZX_TEXT_SPLIT || split_surrogate)) {
+        break;
+      }
+    }
+    append(&out, 0xdc00 + first);
+    at++;
+  }
+  return py_tuple_from_array(zx_list(joined(&out), at));
+}
+
 static Value decode_pair(Value codec, Value args) {
   Value data = py_contiguous_bytes(zx_get(args, 0));
   if (!py_is_bytes(data)) {
     py_throw("TypeError", "expected bytes-like input");
   }
-  int kind = (int)zx_number(codec), errors = policy(zx_get(args, 1));
+  int kind = (int)zx_number(codec);
+  int escape = zx_equal(zx_get(args, 1), "surrogateescape");
+  if (escape && kind != LATIN1) {
+    return decode_escaped(data, kind == UTF8, zx_truth(zx_get(args, 2)));
+  }
+  int errors = escape ? 0 : policy(zx_get(args, 1));
   if (kind == UTF8) {
     Value request = zx_list(data, zx_get(args, 2), zx(errors == 2 ? 2 : !errors));
     Value result = zxv_protect(zxv_bind(utf8_result, request));
