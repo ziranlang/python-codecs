@@ -18,6 +18,18 @@ extern Value BOM32_BE;
 extern Value BOM32_LE;
 extern Value BOM64_BE;
 extern Value BOM64_LE;
+extern Value Codec;
+extern Value StreamReader;
+extern Value StreamWriter;
+extern Value StreamReaderWriter;
+extern Value StreamRecoder;
+extern Value getreader(const char *encoding);
+extern Value getwriter(const char *encoding);
+// clang-format off
+extern Value EncodedFile(Value file, const char *data_encoding,
+    ZX_OPTIONAL const char *file_encoding,
+    ZX_OPTIONAL const char *errors);
+// clang-format on
 extern Value IncrementalEncoder;
 extern Value IncrementalDecoder;
 extern Value getincrementalencoder(const char *encoding);
@@ -191,10 +203,18 @@ static Value encode_pair(Value codec, Value args) {
 static Value utf8_result(Value request, Value ignored) {
   (void)ignored;
   Value data = zx_get(request, 0), pending = zx_undefined();
+  double end = zx_length(data);
+  int stream = !zx_truth(zx_get(request, 1));
+  /* CPython defers a possible surrogate until it sees the third byte. End
+   * the preceding input at this known lead byte, even for an invalid prefix. */
+  if (stream && end >= 2 && byte_at(data, end - 2) == 0xed &&
+      byte_at(data, end - 1) >= 0xa0 && byte_at(data, end - 1) <= 0xbf) {
+    end -= 2;
+    stream = 0;
+  }
   Value result =
-      read_utf8(data, 0, zx_length(data), &pending, !zx_truth(zx_get(request, 1)),
-                (int)zx_number(zx_get(request, 2)));
-  double used = zx_length(data) - (py_absent(pending) ? 0 : zx_length(pending));
+      read_utf8(data, 0, end, &pending, stream, (int)zx_number(zx_get(request, 2)));
+  double used = end - (py_absent(pending) ? 0 : zx_length(pending));
   return py_tuple_from_array(zx_list(result, used));
 }
 
@@ -240,6 +260,44 @@ static Value decode_escaped(Value data, int utf8, int final) {
   return py_tuple_from_array(zx_list(joined(&out), at));
 }
 
+/* The shared decoder reports failure without Python exception state. Locate
+ * the first invalid scalar only on that path, including valid prefix bytes
+ * in the error span and leaving the next start byte for the next operation. */
+static void decoding_error(Value data, const char *name, size_t start, size_t end,
+                           const char *reason) {
+  Value type =
+      zx_get(zxv_import("ziran/python/exceptions.c", "types"), "UnicodeDecodeError");
+  zxv_throw(zx_call(type, name, data, start, end, reason));
+}
+
+static void utf8_error(Value data) {
+  size_t size, at = 0;
+  uint8_t *bytes = py_bytes_data(data, &size);
+  while (at < size) {
+    unsigned cp;
+    ZxTextStatus status = zx_text_utf8_next(bytes, size, &at, &cp);
+    if (status == ZX_TEXT_OK) {
+      continue;
+    }
+    unsigned lead = bytes[at];
+    size_t end = at + 1;
+    unsigned width = zx_text_continuation_count(lead);
+    unsigned lo = zx_text_second_low(lead), hi = zx_text_second_high(lead);
+    while (end < size && end <= at + width && bytes[end] >= lo && bytes[end] <= hi) {
+      end++;
+      lo = 0x80;
+      hi = 0xbf;
+    }
+    free(bytes);
+    decoding_error(data, "utf-8", at, end,
+                   !width                    ? "invalid start byte"
+                   : status == ZX_TEXT_SPLIT ? "unexpected end of data"
+                                             : "invalid continuation byte");
+    return;
+  }
+  free(bytes);
+}
+
 static Value decode_pair(Value codec, Value args) {
   Value data = py_contiguous_bytes(zx_get(args, 0));
   if (!py_is_bytes(data)) {
@@ -257,7 +315,7 @@ static Value decode_pair(Value codec, Value args) {
     if (!zx_truth(zx_get(result, 0))) {
       Value error = zx_get(result, 1);
       if (zx_equal(zx_get(error, "code"), "ERR_ENCODING_INVALID_ENCODED_DATA")) {
-        py_throw("UnicodeDecodeError", "invalid UTF-8 sequence");
+        utf8_error(data);
       }
       zxv_throw(error);
     }
@@ -266,7 +324,7 @@ static Value decode_pair(Value codec, Value args) {
   double invalid;
   Value result = zx_bytes_decode_single(data, kind == ASCII, errors, &invalid);
   if (invalid >= 0) {
-    py_throw("UnicodeDecodeError", "byte outside ASCII range");
+    decoding_error(data, "ascii", invalid, invalid + 1, "ordinal not in range(128)");
   }
   return py_tuple_from_array(zx_list(result, zx_length(data)));
 }
@@ -467,6 +525,8 @@ static Value incremental_table(int decoding, Value base) {
                  decoding ? "getincrementaldecoder" : "getincrementalencoder");
 }
 
+#include "streams.h"
+
 static void zx_module_init(void) {
   zxv_declared_public();
   /* ZX uses little-endian byte order. The legacy names share the same bytes. */
@@ -511,9 +571,23 @@ static void zx_module_init(void) {
   zxv_export("ascii_decode", read_ascii);
   zxv_export("latin_1_encode", latin1);
   zxv_export("latin_1_decode", read_latin1);
-  zxv_export("getencoder",
-             zxv_bind(lookup_function, zx_list(utf8, ascii, latin1, "getencoder")));
-  zxv_export("getdecoder",
-             zxv_bind(lookup_function, zx_list(zxv_bind(complete_utf8, zx(UTF8)),
-                                               read_ascii, read_latin1, "getdecoder")));
+  Value encoders = zx_list(utf8, ascii, latin1, "getencoder");
+  Value decoders =
+      zx_list(zxv_bind(complete_utf8, zx(UTF8)), read_ascii, read_latin1, "getdecoder");
+  zxv_export("getencoder", zxv_bind(lookup_function, encoders));
+  zxv_export("getdecoder", zxv_bind(lookup_function, decoders));
+  Value codec = stream_type(CODEC, -1, zx_null());
+  Value reader = stream_type(READER, -1, codec),
+        writer = stream_type(WRITER, -1, codec);
+  Value readers = stream_table(READER, reader), writers = stream_table(WRITER, writer);
+  Value recoder = stream_type(RECODER, -1, zx_null());
+  zxv_export("Codec", codec);
+  zxv_export("StreamReader", reader);
+  zxv_export("StreamWriter", writer);
+  zxv_export("StreamReaderWriter", stream_type(DUPLEX, -1, zx_null()));
+  zxv_export("StreamRecoder", recoder);
+  zxv_export("getreader", zxv_bind(lookup_function, readers));
+  zxv_export("getwriter", zxv_bind(lookup_function, writers));
+  zxv_export("EncodedFile", zxv_bind(encoded_file, zx_list(recoder, encoders, decoders,
+                                                           readers, writers)));
 }

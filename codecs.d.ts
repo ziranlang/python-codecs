@@ -1,4 +1,21 @@
 // Generated from the ZX01 image descriptor table.
+export declare function EncodedFile(
+  arg0: any,
+  arg1: string,
+  arg2?: string,
+  arg3?: string
+): any;
+
+export declare function getwriter(arg0: string): any;
+
+export declare function getreader(arg0: string): any;
+
+export declare const StreamRecoder: any;
+export declare const StreamReaderWriter: any;
+export declare const StreamWriter: any;
+export declare const StreamReader: any;
+export declare const Codec: any;
+
 export declare function getdecoder(arg0: string): any;
 
 export declare function getencoder(arg0: string): any;
