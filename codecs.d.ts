@@ -6,6 +6,14 @@ export declare function EncodedFile(
   arg3?: string
 ): any;
 
+export declare function open(
+  arg0: any,
+  arg1?: string,
+  arg2?: string,
+  arg3?: string,
+  arg4?: number
+): any;
+
 export declare function getwriter(arg0: string): any;
 
 export declare function getreader(arg0: string): any;

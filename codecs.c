@@ -36,6 +36,11 @@ extern Value StreamRecoder;
 extern Value getreader(const char *encoding);
 extern Value getwriter(const char *encoding);
 // clang-format off
+extern Value open(Value filename,
+    ZX_OPTIONAL const char *mode,
+    ZX_OPTIONAL const char *encoding,
+    ZX_OPTIONAL const char *errors,
+    ZX_OPTIONAL int buffering);
 extern Value EncodedFile(Value file, const char *data_encoding,
     ZX_OPTIONAL const char *file_encoding,
     ZX_OPTIONAL const char *errors);
@@ -456,7 +461,8 @@ static void zx_module_init(void) {
   zxv_export("Codec", codec);
   zxv_export("StreamReader", reader);
   zxv_export("StreamWriter", writer);
-  zxv_export("StreamReaderWriter", stream_type(DUPLEX, -1, zx_null()));
+  Value duplex = stream_type(DUPLEX, -1, zx_null());
+  zxv_export("StreamReaderWriter", duplex);
   zxv_export("StreamRecoder", recoder);
   Value ctx = zx_array(), type = zxv_bind(codec_info, ctx);
   zx_set(ctx, 0, type);
@@ -489,5 +495,6 @@ static void zx_module_init(void) {
              zxv_bind(lookup_function, zx_list(registry, "getreader", "streamreader")));
   zxv_export("getwriter",
              zxv_bind(lookup_function, zx_list(registry, "getwriter", "streamwriter")));
+  zxv_export("open", zxv_bind(open_codec_file, zx_list(registry, duplex)));
   zxv_export("EncodedFile", zxv_bind(encoded_file, zx_list(recoder, registry)));
 }

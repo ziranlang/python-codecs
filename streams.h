@@ -456,3 +456,47 @@ static Value encoded_file(Value ctx, Value args) {
   zx_set(self, "file_encoding", name);
   return self;
 }
+
+/* An encoded open owns a binary file. Both codec lookup and constructing the
+ * stream wrappers can run Python callbacks, so protect the entire operation
+ * after opening the file and close the handle on any failure. */
+static Value wrap_file(Value request, Value args) {
+  (void)args;
+  Value ctx = zx_get(request, 0), file = zx_get(request, 1), name = zx_get(request, 2);
+  Value info = find_codec(zx_get(ctx, 0), name);
+  Value wrapped = zx_call(zx_get(ctx, 1), file, zx_get(info, "streamreader"),
+                          zx_get(info, "streamwriter"), zx_get(request, 3));
+  zx_set(wrapped, "encoding", name);
+  return wrapped;
+}
+
+static Value open_codec_file(Value ctx, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  const char *names[] = {"filename", "mode", "encoding", "errors", "buffering"};
+  py_validate_keywords(kw, n, names, 5);
+  if (n > 5) {
+    py_throw_val("TypeError",
+                 zx_join("open() takes from 1 to 5 positional arguments but ",
+                         py_digits(n), " were given"));
+  }
+  Value path = py_require_arg(args, n, 0, kw, "filename");
+  Value mode = py_arg(args, n, 1, kw, "mode", zx("r"));
+  Value name = py_arg(args, n, 2, kw, "encoding", zx_null());
+  Value errors = py_arg(args, n, 3, kw, "errors", zx("strict"));
+  Value buffering = py_arg(args, n, 4, kw, "buffering", zx(-1));
+  if (!py_absent(name) && zxv_find(mode, zx("b"), 0) < 0) {
+    mode = zx_join(mode, "b");
+  }
+  Value file =
+      zx_call(zxv_import("ziran/python/builtin_io.c", "open"), path, mode, buffering);
+  if (py_absent(name)) {
+    return file;
+  }
+  Value result = zxv_protect(zxv_bind(wrap_file, zx_list(ctx, file, name, errors)));
+  if (!zx_truth(zx_get(result, 0))) {
+    zx_method(file, "close");
+    zxv_throw(zx_get(result, 1));
+  }
+  return zx_get(result, 1);
+}
