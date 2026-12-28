@@ -4,7 +4,15 @@
 
 static Value error_handlers;
 
-enum { STRICT, REPLACE, IGNORE, BACKSLASH, XML_REFERENCE, NAME_REFERENCE };
+enum {
+  STRICT,
+  REPLACE,
+  IGNORE,
+  BACKSLASH,
+  XML_REFERENCE,
+  NAME_REFERENCE,
+  SURROGATE_PASS
+};
 
 static Value handler_slot(Value name, int registering) {
   if (!zxv_is_string(name)) {
@@ -103,10 +111,107 @@ static Value error_result(int mode, int decode, int encode, Value items, int sta
   return py_tuple_from_array(zx_list(py_join(zx(""), pieces), end));
 }
 
+/* The callback accepts UTF spellings with optional '-' or '_' separators.
+ * It must reject general registry aliases, even aliases of UTF-8. Return the
+ * encoded width, negated for big-endian code units. */
+static int surrogate_width(Value name) {
+  char key[10];
+  int length = zx_length(name);
+  if (length < 4 || length >= (int)sizeof key) {
+    return 0;
+  }
+  for (int i = 0; i < length; i++) {
+    unsigned c = zx_char_code(name, i);
+    if (!c || c >= 128) {
+      return 0;
+    }
+    key[i] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+  }
+  key[length] = 0;
+  if (strncmp(key, "utf", 3)) {
+    return 0;
+  }
+  const char *suffix = key + 3;
+  if (*suffix == '-' || *suffix == '_') {
+    suffix++;
+  }
+  if (!strcmp(suffix, "8")) {
+    return 3;
+  }
+  int width = !strncmp(suffix, "16", 2) ? 2 : !strncmp(suffix, "32", 2) ? 4 : 0;
+  if (!width) {
+    return 0;
+  }
+  suffix += 2;
+  if (!*suffix) {
+    return width;
+  }
+  if (*suffix == '-' || *suffix == '_') {
+    suffix++;
+  }
+  return !strcmp(suffix, "le") ? width : !strcmp(suffix, "be") ? -width : 0;
+}
+
+static Value surrogate_pass(Value error, int decode, Value items, int start, int end) {
+  int format = surrogate_width(zx_get(error, "encoding"));
+  int width = format < 0 ? -format : format;
+  if (!width || start < 0) {
+    zxv_throw(error);
+  }
+  if (decode) {
+    /* The decoder reports the first bad byte. Inspect one entire code unit
+     * past that position, even if the exception's span is only one byte. */
+    if (start + width > zx_length(items)) {
+      zxv_throw(error);
+    }
+    unsigned point = 0;
+    if (width == 3) {
+      unsigned second = byte_at(items, start + 1), third = byte_at(items, start + 2);
+      if (byte_at(items, start) != 0xed || (second & 0xe0) != 0xa0 ||
+          (third & 0xc0) != 0x80) {
+        zxv_throw(error);
+      }
+      point = 0xd800 | ((second & 31) << 6) | (third & 63);
+    } else {
+      for (int i = 0; i < width; i++) {
+        int offset = format < 0 ? width - 1 - i : i;
+        point |= (unsigned)byte_at(items, start + offset) << (8 * i);
+      }
+    }
+    if (point < 0xd800 || point > 0xdfff) {
+      zxv_throw(error);
+    }
+    return py_tuple_from_array(zx_list(py_string_character(point), start + width));
+  }
+  Value bytes = zx_array();
+  for (int i = start; i < end; i++) {
+    size_t at = 0;
+    unsigned point = py_string_point(zx_get(items, i), &at);
+    if (point < 0xd800 || point > 0xdfff) {
+      zxv_throw(error);
+    }
+    if (width == 3) {
+      zxv_append(bytes, zx(0xed));
+      zxv_append(bytes, zx(0x80 | ((point >> 6) & 63)));
+      zxv_append(bytes, zx(0x80 | (point & 63)));
+    } else {
+      for (int j = 0; j < width; j++) {
+        int shift = 8 * (format < 0 ? width - 1 - j : j);
+        zxv_append(bytes, zx((point >> shift) & 255));
+      }
+    }
+  }
+  return py_tuple_from_array(zx_list(zxv_new_bytes(bytes), end));
+}
+
 static Value handle_error(Value policy, Value args) {
-  const char *names[] = {
-      "strict_errors",           "replace_errors",           "ignore_errors",
-      "backslashreplace_errors", "xmlcharrefreplace_errors", "namereplace_errors"};
+  const char *names[] = {"strict_errors",
+                         "replace_errors",
+                         "ignore_errors",
+                         "backslashreplace_errors",
+                         "xmlcharrefreplace_errors",
+                         "namereplace_errors",
+                         "surrogatepass"};
   Value error = positional_argument(args, names[(int)zx_number(policy)]);
   Value kind = py_absent(error) ? zx_undefined() : zx_get(error, "kind");
   int mode = zx_number(policy);
@@ -119,7 +224,8 @@ static Value handle_error(Value policy, Value args) {
   int decode = zx_equal(kind, "UnicodeDecodeError"),
       encode = zx_equal(kind, "UnicodeEncodeError");
   if (!encode && (mode == XML_REFERENCE || mode == NAME_REFERENCE ||
-                  (!decode && !zx_equal(kind, "UnicodeTranslateError")))) {
+                  (!decode && (mode == SURROGATE_PASS ||
+                               !zx_equal(kind, "UnicodeTranslateError"))))) {
     py_throw_val("TypeError", zx_join("don't know how to handle ",
                                       py_absent(kind) ? py_type_name(error) : kind,
                                       " in error callback"));
@@ -133,6 +239,9 @@ static Value handle_error(Value policy, Value args) {
   end = end < 1 ? 1 : end;
   if (end > length) {
     end = length;
+  }
+  if (mode == SURROGATE_PASS) {
+    return surrogate_pass(error, decode, items, start, end);
   }
   return error_result(mode, decode, encode, items, start, end);
 }

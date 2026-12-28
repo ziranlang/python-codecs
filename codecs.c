@@ -411,6 +411,8 @@ static void zx_module_init(void) {
   error_handlers = zx_object();
   zxv_export("register_error", zxv_bind(register_handler, zx_null()));
   zxv_export("lookup_error", zxv_bind(lookup_handler, zx_null()));
+  Value pass = builtin_handler("surrogatepass", SURROGATE_PASS);
+  zx_set(pass, "__name__", zx("surrogatepass"));
   zxv_export("strict_errors", builtin_handler("strict", STRICT));
   zxv_export("ignore_errors", builtin_handler("ignore", IGNORE));
   zxv_export("replace_errors", builtin_handler("replace", REPLACE));
