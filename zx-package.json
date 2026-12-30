@@ -5,8 +5,8 @@
   "description": "Python interfaces for codecs, encodings.",
   "dependencies": {
     "ziran/bytes": "e595aefbad501c9e89b75a71a11a1c70a6c44ef6",
-    "ziran/python": "a8153d50f6d8e903b85b5c503c56ef9ecd2bb1eb",
-    "ziran/python-string": "009e780188e35909bf809da1ad7203b2d5cd6f98",
+    "ziran/python": "d260f45b92a6daa390cdc864b6874c45b2025f23",
+    "ziran/python-string": "79eb8b6dcb0f1435b6912a87833311979c396b40",
     "ziran/text": "e5c77a173a5a6c02bd9ef217f4b972cad3242f13"
   },
   "entries": {
