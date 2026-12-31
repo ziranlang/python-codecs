@@ -119,12 +119,32 @@ static Value encode_pair(Value codec, Value args) {
   if (!zxv_is_string(input)) {
     py_throw("TypeError", "expected a string");
   }
-  Value handler = zx_get(args, 1), output = zx_array();
+  Value handler = zx_get(args, 1);
   int kind = zx_number(codec), errors = policy(handler);
   int xml = zx_equal(handler, "xmlcharrefreplace") &&
             zx_equal(find_handler(handler), zx_get(error_handlers, XML_REFERENCE));
-  size_t at = 0, count = 0;
-  while (at < zx_length(input)) {
+  /* The three encodings agree on ASCII. Count the prefix once, before
+   * allocating output or looking for surrogate pairs and encoding errors. */
+  size_t length = (size_t)zx_length(input), at = 0;
+  while (at < length && zxv_char_code(input, at) < 128) {
+    at++;
+  }
+  if (at == length) {
+    Value bytes = zxv_new_bytes(zx(length));
+    for (size_t i = 0; i < length; i++) {
+      zx_set(bytes, i, zxv_char_code(input, i));
+    }
+    return py_tuple_from_array(zx_list(bytes, length));
+  }
+  int direct = !xml && kind == UTF8 && errors != IGNORE && errors != REPLACE;
+  Value output = zx_array();
+  if (!direct) {
+    for (size_t i = 0; i < at; i++) {
+      zxv_append(output, zx(zxv_char_code(input, i)));
+    }
+  }
+  size_t count = at;
+  while (at < length) {
     unsigned point = py_string_point(input, &at);
     count++;
     if (!encodable(kind, point)) {
@@ -140,13 +160,11 @@ static Value encode_pair(Value codec, Value args) {
       }
       point = '?';
     }
-    if (xml || kind != UTF8 || errors == IGNORE || errors == REPLACE) {
+    if (!direct) {
       emit_point(output, kind, point);
     }
   }
-  Value bytes = !xml && kind == UTF8 && errors != IGNORE && errors != REPLACE
-                    ? utf8_bytes(input)
-                    : zxv_new_bytes(output);
+  Value bytes = direct ? utf8_bytes(input) : zxv_new_bytes(output);
   return py_tuple_from_array(zx_list(bytes, count));
 }
 
@@ -177,8 +195,24 @@ static Value decode_with_handler(Value data, int utf8, int final, Value handler)
   while (at < length) {
     unsigned first = (unsigned)byte_at(data, at);
     if (first < 128) {
-      append(&out, first);
-      at++;
+      /* Keep handler positions in bytes while adding whole ASCII spans
+       * to the existing text builder. Stop before the first non-ASCII byte. */
+      unsigned short units[256];
+      unsigned count = 0;
+      do {
+        units[count++] = (unsigned short)first;
+        at++;
+        if (at == length || count == 256) {
+          break;
+        }
+        first = (unsigned)zx_number(zx_get(data, at));
+      } while (first < 128);
+      if (out.units) {
+        zxv_append(out.parts, out.piece);
+        out.piece = zx("");
+        out.units = 0;
+      }
+      zxv_append(out.parts, zxv_units_from(units, count));
       continue;
     }
     const char *reason = "ordinal not in range(128)";
