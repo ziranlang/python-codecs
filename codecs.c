@@ -97,6 +97,23 @@ static int policy(Value errors) {
   return -1;
 }
 
+/* Decimal references contain at most seven digits (U+10FFFF). Write the
+ * digits straight into the byte sequence, without per-character strings. */
+static void emit_reference(Value out, unsigned point) {
+  unsigned char digits[7];
+  int n = 0;
+  do {
+    digits[n++] = '0' + point % 10;
+    point /= 10;
+  } while (point);
+  zxv_append(out, zx('&'));
+  zxv_append(out, zx('#'));
+  while (n) {
+    zxv_append(out, zx(digits[--n]));
+  }
+  zxv_append(out, zx(';'));
+}
+
 static Value encode_pair(Value codec, Value args) {
   Value input = zx_get(args, 0);
   if (!zxv_is_string(input)) {
@@ -104,11 +121,17 @@ static Value encode_pair(Value codec, Value args) {
   }
   Value handler = zx_get(args, 1), output = zx_array();
   int kind = zx_number(codec), errors = policy(handler);
+  int xml = zx_equal(handler, "xmlcharrefreplace") &&
+            zx_equal(find_handler(handler), zx_get(error_handlers, XML_REFERENCE));
   size_t at = 0, count = 0;
   while (at < zx_length(input)) {
     unsigned point = py_string_point(input, &at);
     count++;
     if (!encodable(kind, point)) {
+      if (xml) {
+        emit_reference(output, point);
+        continue;
+      }
       if (errors == IGNORE) {
         continue;
       }
@@ -117,11 +140,11 @@ static Value encode_pair(Value codec, Value args) {
       }
       point = '?';
     }
-    if (kind != UTF8 || errors == IGNORE || errors == REPLACE) {
+    if (xml || kind != UTF8 || errors == IGNORE || errors == REPLACE) {
       emit_point(output, kind, point);
     }
   }
-  Value bytes = kind == UTF8 && errors != IGNORE && errors != REPLACE
+  Value bytes = !xml && kind == UTF8 && errors != IGNORE && errors != REPLACE
                     ? utf8_bytes(input)
                     : zxv_new_bytes(output);
   return py_tuple_from_array(zx_list(bytes, count));

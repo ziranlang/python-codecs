@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Encode XML character references directly into the output bytes.
 
 - UTF-8 preserves lone surrogates when `surrogatepass` is requested.
 
