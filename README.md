@@ -11,6 +11,6 @@ The portable C99 adapters use `ziran/bytes` and `ziran/text` to decode and encod
 Regenerate from the SDK checkout with CPython 3.13.5 and clang-format 19.
 
 ```sh
-python3 modules/python-codecs/tools/codec_aliases.py | "${XDG_CACHE_HOME:-$HOME/.cache}/ziran/format-tools/bin/clang-format" --style=file --assume-filename=modules/python-codecs/alias_data.h > "$TMPDIR/alias_data.h"
+python3 modules/python-codecs/tools/codec_aliases.py | build/tools/format/bin/clang-format --style=file --assume-filename=modules/python-codecs/alias_data.h > "$TMPDIR/alias_data.h"
 cmp "$TMPDIR/alias_data.h" modules/python-codecs/alias_data.h
 ```
